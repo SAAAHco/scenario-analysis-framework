@@ -3,999 +3,609 @@
 Scenario-Based Geopolitical Analysis: Machine Learning Ensemble Framework
 =========================================================================
 
-A generalized framework for multi-scenario geopolitical prediction using
-ensemble machine learning methods and Monte Carlo simulation.
+A general framework that scores scenarios with multi-criteria decision analysis
+(MCDA), checks the scoring relation with a machine learning ensemble, and
+propagates uncertainty with Monte Carlo simulation.
 
-This framework implements:
-- Multi-Criteria Decision Analysis (MCDA) with AHP-derived weights
-- Ensemble of 6 machine learning algorithms
-- Monte Carlo uncertainty quantification
-- Comprehensive visualization suite
+Steps:
+1. Sample the input variables from the configured distributions
+2. Score every scenario with the MCDA relation and normalize the scores to shares
+3. Fit six machine learning algorithms to the samples and report held-out errors
+4. Evaluate the relation at the baseline and in a Monte Carlo simulation: first
+   with uncertain inputs, then with uncertain decay rates and growth terms as well
+5. Write tables and figures to outputs/scenario_ml/
 
-Users should customize:
-1. SCENARIOS: Define your scenario names
-2. BASELINE_CONFIG: Set your domain-specific baseline parameters
-3. MCDA_WEIGHTS: Adjust criteria weights via AHP methodology
-4. DATA_GENERATION_CONFIG: Configure variable distributions
+How to read the results:
+- A share is the score of one scenario divided by the sum of all scores. It is a
+  relative position within the model, not the probability that a scenario occurs.
+- The training samples are simulated. A low held-out error shows that the ensemble
+  has learned the relation. It is not evidence of accuracy in the real world.
+
+To adapt the framework, edit:
+1. ScenarioConfig: scenarios, weights, decay rates, and growth terms
+2. BaselineParameters: input variables and their distributions
+3. ScenarioPredictor.create_engineered_features and score_scenarios: scenario logic
 
 Reference:
-    [Your citation here]
+    Pappas K and Ashkanani Z (2026) The Northern Sea Route to 2035: maritime
+    infrastructure, governance, and geopolitical competition in the Arctic.
+    Front. Mar. Sci. 13:2016860. doi: 10.3389/fmars.2026.2016860
 
-Author: [Your name]
-Version: 1.0
+Authors: Konstantinos Pappas and Zainab Ashkanani
+Version: 1.1
 License: MIT
 """
 
-import pandas as pd
-import numpy as np
-from sklearn.model_selection import train_test_split, cross_val_score, KFold
-from sklearn.preprocessing import StandardScaler, MinMaxScaler
-from sklearn.ensemble import RandomForestRegressor, GradientBoostingRegressor, ExtraTreesRegressor
-from sklearn.neural_network import MLPRegressor
-from sklearn.metrics import mean_squared_error, r2_score, mean_absolute_error
-from scipy import stats
-from scipy.stats import norm
-import matplotlib.pyplot as plt
-import seaborn as sns
-import warnings
-import os
-from datetime import datetime
 import json
+import os
+import warnings
 
-warnings.filterwarnings('ignore')
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from sklearn.ensemble import ExtraTreesRegressor, RandomForestRegressor
+from sklearn.metrics import mean_absolute_error, mean_squared_error
+from sklearn.model_selection import train_test_split
+from sklearn.neural_network import MLPRegressor
+from sklearn.preprocessing import StandardScaler
 
-# Optional imports - graceful degradation if not available
+# Optional ensemble members: a package that is not installed is skipped
 try:
     import xgboost as xgb
-    XGBOOST_AVAILABLE = True
 except ImportError:
-    XGBOOST_AVAILABLE = False
-    print("XGBoost not available - using fallback algorithms")
+    xgb = None
+    print("xgboost is not installed: the ensemble runs without it")
 
 try:
     import lightgbm as lgb
-    LIGHTGBM_AVAILABLE = True
 except ImportError:
-    LIGHTGBM_AVAILABLE = False
-    print("LightGBM not available - using fallback algorithms")
+    lgb = None
+    print("lightgbm is not installed: the ensemble runs without it")
 
 try:
     import catboost as cb
-    CATBOOST_AVAILABLE = True
 except ImportError:
-    CATBOOST_AVAILABLE = False
-    print("CatBoost not available - using fallback algorithms")
+    cb = None
+    print("catboost is not installed: the ensemble runs without it")
 
-try:
-    from docx import Document
-    from docx.shared import Inches, Pt
-    DOCX_AVAILABLE = True
-except ImportError:
-    DOCX_AVAILABLE = False
-    print("python-docx not available - Word reports disabled")
+# LightGBM names the columns of an array itself, which triggers this harmless message
+warnings.filterwarnings('ignore', message='X does not have valid feature names')
 
-# Set visualization style
-plt.style.use('seaborn-v0_8-darkgrid')
-sns.set_palette("husl")
+# Results go to outputs/ next to this file, or to the folder named in SAF_OUT
+OUT_DIR = os.environ.get(
+    "SAF_OUT", os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs"))
 
 
 # =============================================================================
-# CONFIGURATION SECTION - CUSTOMIZE FOR YOUR ANALYSIS
+# CONFIGURATION: REPLACE THE EXAMPLE VALUES WITH YOUR OWN
 # =============================================================================
 
 class ScenarioConfig:
-    """
-    Configuration class for scenario-based analysis.
-    
-    CUSTOMIZE THIS CLASS for your specific domain/research question.
-    """
-    
-    # Define your scenarios (2-6 scenarios recommended)
-    SCENARIOS = [
-        'Scenario A',
-        'Scenario B',
-        'Scenario C',
-        'Scenario D'
-    ]
-    
-    # Color scheme for visualizations
-    COLORS = {
-        'Scenario A': '#FF6B6B',
-        'Scenario B': '#4ECDC4',
-        'Scenario C': '#45B7D1',
-        'Scenario D': '#96CEB4'
-    }
-    
-    # MCDA Weights (must sum to 1.0)
-    # Derive these using Analytic Hierarchy Process (AHP)
+    """Settings of the analysis."""
+
+    # Scenarios. COLORS, DECAY, and GROWTH hold one value per scenario, in this order.
+    SCENARIOS = ['Scenario A', 'Scenario B', 'Scenario C', 'Scenario D']
+    COLORS = ['#FF6B6B', '#4ECDC4', '#45B7D1', '#96CEB4']
+
+    # Temporal factor of each scenario: exp(-decay * t) * (1 + growth * t).
+    # These rates are exploratory assumptions. The decay rates are informed by the
+    # organizational learning literature and are not calibrated on observed data, so
+    # the Monte Carlo simulation also samples them from the two ranges below.
+    DECAY = [0.043, 0.043, 0.14, 0.14]    # per year
+    GROWTH = [0.20, 0.15, 0.02, 0.10]     # per year
+    DECAY_RANGE = (0.02, 0.30)
+    GROWTH_RANGE = (0.00, 0.25)
+
+    # Criterion weights from an analytic hierarchy process (AHP). They must sum to 1.
+    # methods_verification.py shows how to derive them from a comparison matrix.
     MCDA_WEIGHTS = {
-        'capability': 0.467,    # Infrastructure/capability criterion
-        'momentum': 0.277,      # Growth/momentum criterion
-        'feasibility': 0.160,   # Implementation feasibility criterion
-        'synergy': 0.096        # Partnership/synergy criterion
+        'capability': 0.467,
+        'momentum': 0.277,
+        'feasibility': 0.160,
+        'synergy': 0.096,
     }
-    
-    # Temporal parameters
-    TIME_HORIZON = 10  # Years for projection
+
+    # Weights of the three components of the momentum criterion
+    MOMENTUM_WEIGHTS = {'investment': 0.40, 'growth': 0.35, 'resilience': 0.25}
+
+    # Fixed references that put the inputs on a common scale. They do not depend on
+    # the sample, so a change in one actor cannot alter the score of another.
+    REFERENCE = {'capability': 50.0, 'investment': 50.0, 'growth': 0.25}
+
+    # Advantages assigned to the partnership (Scenario A). They are assumptions:
+    # set both to 1 to see the ranking without them.
+    PREMIUMS = {'capability': 1.2, 'synergy': 1.3}
+
     BASELINE_YEAR = 2025
     TARGET_YEAR = 2035
-    
-    # Decay rates for capability persistence (from organizational learning theory)
-    DECAY_RATES = {
-        'active': 0.043,      # Active utilization
-        'inactive': 0.14,     # Reduced activity
-        'unutilized': 0.30    # Dormant capabilities
-    }
-    
-    # Monte Carlo parameters
-    # Monte Carlo size. 1,000 reproduces the projection intervals reported in
-    # the main text (Table 2, Figure 3). The threshold and weight-stability
-    # analyses use 10,000; see README for which count belongs to which result.
-    MC_ITERATIONS = 1000
-    CONFIDENCE_LEVEL = 0.95
-    
-    # ML parameters
-    N_SAMPLES = 5000
-    TEST_SIZE = 0.2
+
+    N_SAMPLES = 5000            # simulated samples for the ensemble
+    TEST_SIZE = 0.2             # held-out part of the samples
+    MC_ITERATIONS = 10000       # Monte Carlo draws
+    INTERVAL = (2.5, 97.5)      # percentiles of the uncertainty interval
     RANDOM_STATE = 42
-    
+
     @classmethod
     def validate(cls):
-        """Validate configuration"""
-        weight_sum = sum(cls.MCDA_WEIGHTS.values())
-        if abs(weight_sum - 1.0) > 0.001:
-            raise ValueError(f"MCDA weights must sum to 1.0, got {weight_sum}")
-        if len(cls.SCENARIOS) < 2:
-            raise ValueError("At least 2 scenarios required")
-        print("✓ Configuration validated")
+        """Stop with a clear message if the settings do not fit together."""
+        n = len(cls.SCENARIOS)
+        if n < 2:
+            raise ValueError("At least two scenarios are required")
+        for name in ('COLORS', 'DECAY', 'GROWTH'):
+            if len(getattr(cls, name)) != n:
+                raise ValueError(f"{name} needs one value for each of the {n} scenarios")
+        for name in ('MCDA_WEIGHTS', 'MOMENTUM_WEIGHTS'):
+            total = sum(getattr(cls, name).values())
+            if abs(total - 1.0) > 1e-6:
+                raise ValueError(f"{name} must sum to 1, got {total:.4f}")
 
 
 class BaselineParameters:
     """
-    Baseline parameters for your analysis domain.
-    
-    CUSTOMIZE THIS CLASS with your domain-specific variables.
-    
-    Structure each variable as:
+    Input variables.
+
+    Structure of each entry:
         'variable_name': {
-            'baseline': float,      # Current/baseline value
-            'low': float,           # Conservative projection
-            'base': float,          # Central projection  
-            'high': float,          # Optimistic projection
-            'distribution': str,    # 'normal', 'uniform', 'beta', 'lognormal'
-            'params': dict          # Distribution parameters (mean, std, etc.)
+            'baseline': float,      # current value
+            'distribution': str,    # 'normal', 'lognormal', 'uniform', 'beta', 'triangular'
+            'params': dict,         # normal, lognormal: mean, std; uniform: low, high;
+                                    # beta: alpha, beta; triangular: low, mode, high
+            'min': float,           # optional: lower values are set to this limit
+            'max': float            # optional: higher values are set to this limit
         }
     """
-    
-    # Example structure - REPLACE with your domain variables
+
     VARIABLES = {
-        # Actor A Capabilities
+        # Actor A
         'actor_a_capability': {
-            'baseline': 40,
-            'low': 35, 'base': 45, 'high': 55,
-            'distribution': 'normal',
-            'params': {'mean': 40, 'std': 5}
-        },
+            'baseline': 40, 'distribution': 'normal', 'params': {'mean': 40, 'std': 5}, 'min': 0},
         'actor_a_investment': {
-            'baseline': 15.0,
-            'low': 10, 'base': 20, 'high': 35,
-            'distribution': 'lognormal',
-            'params': {'mean': 15, 'std': 3}
-        },
+            'baseline': 15.0, 'distribution': 'lognormal', 'params': {'mean': 15, 'std': 3}},
         'actor_a_experience': {
-            'baseline': 30,
-            'low': 25, 'base': 35, 'high': 45,
-            'distribution': 'normal',
-            'params': {'mean': 30, 'std': 5}
-        },
-        
-        # Actor B Capabilities
+            'baseline': 30, 'distribution': 'normal', 'params': {'mean': 30, 'std': 5}, 'min': 0},
+
+        # Actor B
         'actor_b_capability': {
-            'baseline': 10,
-            'low': 8, 'base': 15, 'high': 25,
-            'distribution': 'normal',
-            'params': {'mean': 10, 'std': 2}
-        },
+            'baseline': 10, 'distribution': 'normal', 'params': {'mean': 10, 'std': 2}, 'min': 0},
         'actor_b_investment': {
-            'baseline': 20.0,
-            'low': 15, 'base': 30, 'high': 50,
-            'distribution': 'lognormal',
-            'params': {'mean': 20, 'std': 4}
-        },
-        
-        # Actor C Capabilities
+            'baseline': 20.0, 'distribution': 'lognormal', 'params': {'mean': 20, 'std': 4}},
+
+        # Actor C
         'actor_c_capability': {
-            'baseline': 5,
-            'low': 3, 'base': 10, 'high': 20,
-            'distribution': 'normal',
-            'params': {'mean': 5, 'std': 2}
-        },
+            'baseline': 5, 'distribution': 'normal', 'params': {'mean': 5, 'std': 2}, 'min': 0},
         'actor_c_investment': {
-            'baseline': 5.0,
-            'low': 0, 'base': 20, 'high': 50,
-            'distribution': 'uniform',
-            'params': {'low': 0, 'high': 30}
-        },
-        
-        # Governance/Institutional factors
+            'baseline': 5.0, 'distribution': 'uniform', 'params': {'low': 0, 'high': 30}},
+
+        # Governance
         'governance_efficiency': {
-            'baseline': 0.7,
-            'low': 0.4, 'base': 0.7, 'high': 0.9,
-            'distribution': 'uniform',
-            'params': {'low': 0.3, 'high': 0.9}
-        },
+            'baseline': 0.7, 'distribution': 'uniform', 'params': {'low': 0.3, 'high': 0.9}},
         'coordination_friction': {
-            'baseline': 1.0,
-            'low': 0.5, 'base': 1.0, 'high': 1.5,
-            'distribution': 'uniform',
-            'params': {'low': 0.2, 'high': 1.8}
-        },
-        
-        # External factors
+            'baseline': 1.0, 'distribution': 'uniform', 'params': {'low': 0.2, 'high': 1.8}},
+
+        # External conditions
         'external_pressure': {
-            'baseline': 0.25,
-            'low': 0.1, 'base': 0.25, 'high': 0.5,
-            'distribution': 'beta',
-            'params': {'alpha': 2, 'beta': 5}
-        },
+            'baseline': 0.25, 'distribution': 'beta', 'params': {'alpha': 2, 'beta': 5}},
         'growth_rate': {
-            'baseline': 0.15,
-            'low': 0.08, 'base': 0.15, 'high': 0.25,
-            'distribution': 'normal',
-            'params': {'mean': 0.15, 'std': 0.03}
-        },
-        
-        # Partnership factors
+            'baseline': 0.15, 'distribution': 'normal', 'params': {'mean': 0.15, 'std': 0.03}, 'min': 0},
+
+        # Partnership
         'cooperation_level': {
-            'baseline': 0.75,
-            'low': 0.5, 'base': 0.75, 'high': 0.95,
-            'distribution': 'beta',
-            'params': {'alpha': 4, 'beta': 2}
-        },
+            'baseline': 0.75, 'distribution': 'beta', 'params': {'alpha': 4, 'beta': 2}},
         'strategic_alignment': {
-            'baseline': 0.80,
-            'low': 0.6, 'base': 0.8, 'high': 0.95,
-            'distribution': 'uniform',
-            'params': {'low': 0.5, 'high': 0.95}
-        },
-        
-        # Technology/disruption
+            'baseline': 0.80, 'distribution': 'uniform', 'params': {'low': 0.5, 'high': 0.95}},
+
+        # Technology
         'tech_disruption_prob': {
-            'baseline': 0.10,
-            'low': 0.05, 'base': 0.12, 'high': 0.25,
-            'distribution': 'uniform',
-            'params': {'low': 0, 'high': 0.25}
-        },
+            'baseline': 0.10, 'distribution': 'uniform', 'params': {'low': 0, 'high': 0.25}},
         'tech_impact_multiplier': {
-            'baseline': 1.2,
-            'low': 0.8, 'base': 1.2, 'high': 2.0,
-            'distribution': 'lognormal',
-            'params': {'mean': 1.2, 'std': 0.3}
-        },
+            'baseline': 1.2, 'distribution': 'lognormal', 'params': {'mean': 1.2, 'std': 0.3}},
     }
-    
+
     @classmethod
-    def get_baseline_dict(cls):
-        """Return simple baseline dictionary"""
-        return {k: v['baseline'] for k, v in cls.VARIABLES.items()}
+    def get_baseline(cls):
+        """Baseline values as a table with one row."""
+        return pd.DataFrame([{name: float(v['baseline']) for name, v in cls.VARIABLES.items()}])
 
 
 # =============================================================================
-# CORE FRAMEWORK CLASSES
+# FRAMEWORK
 # =============================================================================
 
 class ScenarioPredictor:
-    """
-    Multi-scenario prediction using ensemble machine learning.
-    
-    This class provides a general framework for:
-    1. Generating synthetic training data based on theoretical parameter spaces
-    2. Training an ensemble of ML algorithms
-    3. Predicting scenario probabilities
-    4. Quantifying uncertainty via Monte Carlo simulation
-    """
-    
-    def __init__(self, config=ScenarioConfig, baseline=BaselineParameters, output_dir="Analysis_Output"):
-        """
-        Initialize the predictor.
-        
-        Args:
-            config: Configuration class with scenario definitions
-            baseline: Baseline parameters class
-            output_dir: Directory for output files
-        """
+    """Scores scenarios, fits the ensemble, and runs the Monte Carlo simulation."""
+
+    def __init__(self, config=ScenarioConfig, baseline=BaselineParameters, output_dir=None):
+        config.validate()
         self.config = config
         self.baseline = baseline
-        self.scenarios = config.SCENARIOS
-        self.colors = config.COLORS
+        self.scenarios = list(config.SCENARIOS)
         self.weights = config.MCDA_WEIGHTS
-        
-        # Validate configuration
-        config.validate()
-        
-        # Initialize scalers
+        self.output_dir = output_dir or os.path.join(OUT_DIR, "scenario_ml")
         self.scaler = StandardScaler()
-        
-        # Model storage
-        self.models = {}
-        self.ensemble_weights = None
         self.feature_names = []
-        
-        # Setup output directory
-        self.output_dir = output_dir
-        self._setup_output_directory()
-        
-    def _setup_output_directory(self):
-        """Create output directory structure"""
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        self.output_dir = f"{self.output_dir}_{timestamp}"
-        
-        os.makedirs(self.output_dir, exist_ok=True)
-        self.figures_dir = os.path.join(self.output_dir, "figures")
-        self.data_dir = os.path.join(self.output_dir, "data")
-        
-        os.makedirs(self.figures_dir, exist_ok=True)
-        os.makedirs(self.data_dir, exist_ok=True)
-        
-        print(f"✓ Output directory: {self.output_dir}")
-    
-    def generate_sample(self, n_samples=1):
-        """
-        Generate samples from configured distributions.
-        
-        Args:
-            n_samples: Number of samples to generate
-            
-        Returns:
-            DataFrame with sampled values
-        """
+        self.models = {}
+        self.ensemble_weights = {}
+
+    # ------------------------------------------------------------------ inputs
+
+    def generate_sample(self, n_samples, rng):
+        """Draw n_samples values of every input variable from its distribution."""
         data = {}
-        
-        for var_name, var_config in self.baseline.VARIABLES.items():
-            dist = var_config['distribution']
-            params = var_config['params']
-            
+        for name, cfg in self.baseline.VARIABLES.items():
+            dist, p = cfg['distribution'], cfg['params']
             if dist == 'normal':
-                data[var_name] = np.random.normal(params['mean'], params['std'], n_samples)
-            elif dist == 'uniform':
-                data[var_name] = np.random.uniform(params['low'], params['high'], n_samples)
-            elif dist == 'beta':
-                data[var_name] = np.random.beta(params['alpha'], params['beta'], n_samples)
+                values = rng.normal(p['mean'], p['std'], n_samples)
             elif dist == 'lognormal':
-                # Convert mean/std to lognormal parameters
-                mean, std = params['mean'], params['std']
-                sigma = np.sqrt(np.log(1 + (std/mean)**2))
-                mu = np.log(mean) - sigma**2/2
-                data[var_name] = np.random.lognormal(mu, sigma, n_samples)
+                # mean and std describe the variable itself, not its logarithm
+                variance = np.log(1 + (p['std'] / p['mean']) ** 2)
+                values = rng.lognormal(np.log(p['mean']) - variance / 2, np.sqrt(variance), n_samples)
+            elif dist == 'uniform':
+                values = rng.uniform(p['low'], p['high'], n_samples)
+            elif dist == 'beta':
+                values = rng.beta(p['alpha'], p['beta'], n_samples)
+            elif dist == 'triangular':
+                values = rng.triangular(p['low'], p['mode'], p['high'], n_samples)
             else:
-                # Default to normal
-                data[var_name] = np.random.normal(var_config['baseline'], 
-                                                   var_config['baseline']*0.1, n_samples)
-        
+                raise ValueError(f"Unknown distribution '{dist}' for variable '{name}'")
+            data[name] = np.clip(values, cfg.get('min', -np.inf), cfg.get('max', np.inf))
         return pd.DataFrame(data)
-    
+
     def create_engineered_features(self, df):
         """
-        Create engineered features from raw variables.
-        
-        CUSTOMIZE THIS METHOD for your domain-specific feature engineering.
-        
-        Args:
-            df: DataFrame with raw variables
-            
-        Returns:
-            DataFrame with additional engineered features
+        Add the features derived from the inputs. CUSTOMIZE for your domain.
+
+        Every feature depends only on its own row and on fixed references, so one
+        sample gives the same result alone or among thousands. One is added to each
+        denominator that could be zero.
         """
+        ref = self.config.REFERENCE
+        w = self.config.MOMENTUM_WEIGHTS
         df = df.copy()
-        
-        # Example engineered features - CUSTOMIZE for your domain
-        
-        # Capability ratios
         df['capability_ratio_ab'] = df['actor_a_capability'] / (df['actor_b_capability'] + 1)
         df['capability_ratio_ac'] = df['actor_a_capability'] / (df['actor_c_capability'] + 1)
-        
-        # Investment aggregates
-        df['total_investment'] = (df['actor_a_investment'] + 
-                                  df['actor_b_investment'] + 
-                                  df['actor_c_investment'])
-        df['investment_concentration'] = (df['actor_a_investment'] + df['actor_b_investment']) / df['total_investment']
-        
-        # Momentum composite
-        df['momentum_index'] = (0.4 * df['growth_rate'] / df['growth_rate'].max() +
-                                0.3 * df['actor_a_investment'] / df['actor_a_investment'].max() +
-                                0.3 * df['cooperation_level'])
-        
-        # Feasibility composite
-        df['feasibility_index'] = (df['governance_efficiency'] / 
-                                   (1 + np.log(2) * df['coordination_friction']))
-        
-        # Synergy composite
-        df['synergy_index'] = df['cooperation_level'] * df['strategic_alignment']
-        
-        # Technology disruption potential
-        df['tech_disruption'] = df['tech_disruption_prob'] * df['tech_impact_multiplier']
-        
-        # Temporal decay factor
-        df['decay_factor'] = np.exp(-self.config.DECAY_RATES['active'] * self.config.TIME_HORIZON)
-        
-        # External pressure resilience
+        df['total_investment'] = (df['actor_a_investment'] + df['actor_b_investment']
+                                  + df['actor_c_investment'])
+        df['investment_concentration'] = ((df['actor_a_investment'] + df['actor_b_investment'])
+                                          / (df['total_investment'] + 1))
         df['resilience'] = 1 - df['external_pressure']
-        
+        df['momentum_index'] = (w['investment'] * df['actor_a_investment'] / ref['investment']
+                                + w['growth'] * df['growth_rate'] / ref['growth']
+                                + w['resilience'] * df['resilience'])
+        df['feasibility_index'] = (df['governance_efficiency']
+                                   / (1 + np.log(2) * df['coordination_friction']))
+        df['synergy_index'] = df['cooperation_level'] * df['strategic_alignment']
+        df['tech_disruption'] = df['tech_disruption_prob'] * df['tech_impact_multiplier']
         return df
-    
-    def generate_scenario_probabilities(self, df):
+
+    # ------------------------------------------------------------------ scoring relation
+
+    def score_scenarios(self, df):
         """
-        Generate scenario probabilities based on MCDA framework.
-        
-        CUSTOMIZE THIS METHOD for your scenario logic.
-        
-        Args:
-            df: DataFrame with features
-            
-        Returns:
-            numpy array of shape (n_samples, n_scenarios)
+        Score of every scenario before the temporal factor. CUSTOMIZE for your domain.
+
+        Returns an array with one row per sample and one column per scenario, in the
+        order of ScenarioConfig.SCENARIOS.
         """
-        n_samples = len(df)
-        n_scenarios = len(self.scenarios)
-        probabilities = np.zeros((n_samples, n_scenarios))
-        
         w = self.weights
-        
-        for i in range(n_samples):
-            row = df.iloc[i]
-            
-            # Example scenario probability calculations - CUSTOMIZE for your domain
-            
-            # Scenario A: High Actor A + Actor B cooperation
-            scenario_a = (
-                w['capability'] * (row['actor_a_capability'] / 50) * 1.2 +
-                w['momentum'] * row['momentum_index'] +
-                w['feasibility'] * row['feasibility_index'] +
-                w['synergy'] * row['synergy_index'] * 1.3
-            ) * row['cooperation_level']
-            
-            # Scenario B: Actor A dominance
-            scenario_b = (
-                w['capability'] * (row['actor_a_capability'] / 50) +
-                w['momentum'] * (row['actor_a_investment'] / 30) * row['resilience'] +
-                w['feasibility'] * row['governance_efficiency'] +
-                w['synergy'] * 0.1
-            ) * row['resilience']
-            
-            # Scenario C: Fragmented competition
-            scenario_c = (
-                0.15 * row['coordination_friction'] +
-                0.10 * (1 - row['governance_efficiency']) +
-                0.05 * (1 - row['cooperation_level'])
-            ) * 2
-            
-            # Scenario D: Actor C rise
-            scenario_d = (
-                w['capability'] * (row['actor_c_capability'] / 30) +
-                w['momentum'] * (row['actor_c_investment'] / 50) +
-                w['feasibility'] * 0.5 +
-                w['synergy'] * 0.2
-            ) * (1 + row['tech_disruption'])
-            
-            # Apply temporal evolution
-            time_factor = self.config.TIME_HORIZON
-            decay_active = self.config.DECAY_RATES['active']
-            decay_inactive = self.config.DECAY_RATES['inactive']
-            
-            scenario_a *= np.exp(-decay_active * time_factor) * (1 + 0.20 * time_factor)
-            scenario_b *= np.exp(-decay_active * time_factor) * (1 + 0.15 * time_factor)
-            scenario_c *= np.exp(-decay_inactive * time_factor) * (1 + 0.02 * time_factor)
-            scenario_d *= np.exp(-decay_inactive * time_factor) * (1 + 0.10 * time_factor)
-            
-            # Ensure positive values
-            raw_probs = np.array([
-                max(scenario_a, 0.01),
-                max(scenario_b, 0.01),
-                max(scenario_c, 0.01),
-                max(scenario_d, 0.01)
-            ])
-            
-            # Normalize to sum to 1
-            probabilities[i] = raw_probs / raw_probs.sum()
-        
-        return probabilities
-    
+        ref = self.config.REFERENCE
+        premium = self.config.PREMIUMS
+        capability_a = df['actor_a_capability'] / ref['capability']
+        capability_c = df['actor_c_capability'] / ref['capability']
+        investment_a = df['actor_a_investment'] / ref['investment']
+        investment_c = df['actor_c_investment'] / ref['investment']
+
+        # Scenario A: Actors A and B cooperate
+        scenario_a = (w['capability'] * capability_a * premium['capability']
+                      + w['momentum'] * df['momentum_index']
+                      + w['feasibility'] * df['feasibility_index']
+                      + w['synergy'] * df['synergy_index'] * premium['synergy']
+                      ) * df['cooperation_level']
+
+        # Scenario B: Actor A acts alone
+        scenario_b = (w['capability'] * capability_a
+                      + w['momentum'] * investment_a * df['resilience']
+                      + w['feasibility'] * df['governance_efficiency']
+                      + w['synergy'] * 0.1
+                      ) * df['resilience']
+
+        # Scenario C: fragmented competition
+        scenario_c = 2 * (0.15 * df['coordination_friction']
+                          + 0.10 * (1 - df['governance_efficiency'])
+                          + 0.05 * (1 - df['cooperation_level']))
+
+        # Scenario D: Actor C rises
+        scenario_d = (w['capability'] * capability_c
+                      + w['momentum'] * investment_c
+                      + w['feasibility'] * 0.5
+                      + w['synergy'] * 0.2
+                      ) * (1 + df['tech_disruption'])
+
+        return np.column_stack([scenario_a, scenario_b, scenario_c, scenario_d])
+
+    def temporal_factor(self, decay=None, growth=None):
+        """exp(-decay * t) * (1 + growth * t), with t the years from baseline to target."""
+        t = self.config.TARGET_YEAR - self.config.BASELINE_YEAR
+        decay = np.asarray(self.config.DECAY if decay is None else decay, dtype=float)
+        growth = np.asarray(self.config.GROWTH if growth is None else growth, dtype=float)
+        return np.exp(-decay * t) * (1 + growth * t)
+
+    def evaluate(self, df, decay=None, growth=None):
+        """
+        Scores and normalized shares, computed directly from the relation.
+
+        df must hold the engineered features. decay and growth replace the values of
+        the configuration; they can have one row per sample.
+        """
+        static = self.score_scenarios(df)
+        if static.shape[1] != len(self.scenarios):
+            raise ValueError(f"score_scenarios returns {static.shape[1]} scores, "
+                             f"but SCENARIOS lists {len(self.scenarios)}")
+        scores = np.maximum(static * self.temporal_factor(decay, growth), 0)
+        return scores, scores / scores.sum(axis=1, keepdims=True)
+
     def generate_training_data(self, n_samples=None):
-        """
-        Generate synthetic training data.
-        
-        Args:
-            n_samples: Number of samples (default from config)
-            
-        Returns:
-            Tuple of (features DataFrame, probabilities array)
-        """
-        if n_samples is None:
-            n_samples = self.config.N_SAMPLES
-            
-        np.random.seed(self.config.RANDOM_STATE)
-        
-        # Generate raw samples
-        df = self.generate_sample(n_samples)
-        
-        # Create engineered features
-        df = self.create_engineered_features(df)
-        
-        # Generate target probabilities
-        probabilities = self.generate_scenario_probabilities(df)
-        
+        """Simulated samples: a table of features and an array of shares."""
+        rng = np.random.default_rng(self.config.RANDOM_STATE)
+        df = self.create_engineered_features(
+            self.generate_sample(n_samples or self.config.N_SAMPLES, rng))
+        _, shares = self.evaluate(df)
         self.feature_names = df.columns.tolist()
-        
-        print(f"✓ Generated {n_samples} training samples with {len(self.feature_names)} features")
-        
-        return df, probabilities
-    
+        return df, shares
+
+    # ------------------------------------------------------------------ ensemble
+
+    def build_members(self):
+        """
+        Untrained ensemble members. The algorithms and hyperparameters are those of
+        the article (Supplementary Material S2): fixed in advance and not tuned.
+        """
+        seed = self.config.RANDOM_STATE
+        members = {}
+        if xgb is not None:
+            members['XGBoost'] = lambda: xgb.XGBRegressor(
+                n_estimators=500, max_depth=8, learning_rate=0.01, subsample=0.8,
+                colsample_bytree=0.8, gamma=0.1, reg_alpha=0.1, reg_lambda=1,
+                random_state=seed)
+        if lgb is not None:
+            members['LightGBM'] = lambda: lgb.LGBMRegressor(
+                n_estimators=500, max_depth=8, learning_rate=0.01, num_leaves=31,
+                colsample_bytree=0.8, subsample=0.8, subsample_freq=5,
+                min_child_samples=20, random_state=seed, n_jobs=-1, verbose=-1)
+        if cb is not None:
+            members['CatBoost'] = lambda: cb.CatBoostRegressor(
+                iterations=500, depth=8, learning_rate=0.01, loss_function='RMSE',
+                random_seed=seed, verbose=False, allow_writing_files=False)
+        members['RandomForest'] = lambda: RandomForestRegressor(
+            n_estimators=300, max_depth=12, min_samples_split=10, min_samples_leaf=5,
+            max_features='sqrt', random_state=seed, n_jobs=-1)
+        members['ExtraTrees'] = lambda: ExtraTreesRegressor(
+            n_estimators=300, max_depth=12, min_samples_split=10,
+            random_state=seed, n_jobs=-1)
+        members['NeuralNetwork'] = lambda: MLPRegressor(
+            hidden_layer_sizes=(256, 128, 64, 32), activation='relu', solver='adam',
+            learning_rate='adaptive', max_iter=2000, early_stopping=True,
+            validation_fraction=0.1, random_state=seed)
+        return members
+
     def train_ensemble(self, X_train, y_train, X_test, y_test):
         """
-        Train ensemble of ML models.
-        
-        Args:
-            X_train, y_train: Training data
-            X_test, y_test: Test data
-            
-        Returns:
-            Dictionary of results and ensemble predictions
-        """
-        results = {}
-        n_scenarios = len(self.scenarios)
-        
-        print("\n" + "="*60)
-        print(" TRAINING ML ENSEMBLE ")
-        print("="*60)
-        
-        # Boosting rounds are fixed at 200 for the three gradient-boosting
-        # members; they do not use early stopping. Only the neural network
-        # holds out an internal validation fraction (see member 6 below).
+        Fit all members and weight them by the inverse of their held-out error.
 
-        # 1. XGBoost
-        if XGBOOST_AVAILABLE:
-            print("\n1. XGBoost...")
-            xgb_models = []
-            for i in range(n_scenarios):
-                model = xgb.XGBRegressor(
-                    n_estimators=200, max_depth=6, learning_rate=0.1,
-                    subsample=0.8, colsample_bytree=0.8,
-                    random_state=self.config.RANDOM_STATE, verbosity=0
-                )
-                model.fit(X_train, y_train[:, i])
-                xgb_models.append(model)
-            
-            xgb_pred = np.column_stack([m.predict(X_test) for m in xgb_models])
-            xgb_pred = np.abs(xgb_pred) / np.sum(np.abs(xgb_pred), axis=1, keepdims=True)
-            results['XGBoost'] = {'models': xgb_models, 'predictions': xgb_pred}
-        
-        # 2. LightGBM
-        if LIGHTGBM_AVAILABLE:
-            print("2. LightGBM...")
-            lgb_models = []
-            for i in range(n_scenarios):
-                model = lgb.LGBMRegressor(
-                    n_estimators=200, max_depth=6, learning_rate=0.1,
-                    subsample=0.8, colsample_bytree=0.8,
-                    random_state=self.config.RANDOM_STATE, verbosity=-1
-                )
-                model.fit(X_train, y_train[:, i])
-                lgb_models.append(model)
-            
-            lgb_pred = np.column_stack([m.predict(X_test) for m in lgb_models])
-            lgb_pred = np.abs(lgb_pred) / np.sum(np.abs(lgb_pred), axis=1, keepdims=True)
-            results['LightGBM'] = {'models': lgb_models, 'predictions': lgb_pred}
-        
-        # 3. CatBoost
-        if CATBOOST_AVAILABLE:
-            print("3. CatBoost...")
-            cat_models = []
-            for i in range(n_scenarios):
-                model = cb.CatBoostRegressor(
-                    iterations=200, depth=6, learning_rate=0.1,
-                    random_seed=self.config.RANDOM_STATE, verbose=False
-                )
-                model.fit(X_train, y_train[:, i])
-                cat_models.append(model)
-            
-            cat_pred = np.column_stack([m.predict(X_test) for m in cat_models])
-            cat_pred = np.abs(cat_pred) / np.sum(np.abs(cat_pred), axis=1, keepdims=True)
-            results['CatBoost'] = {'models': cat_models, 'predictions': cat_pred}
-        
-        # 4. Random Forest
-        print("4. Random Forest...")
-        rf_models = []
-        for i in range(n_scenarios):
-            model = RandomForestRegressor(
-                n_estimators=300, max_depth=12, min_samples_split=10,
-                random_state=self.config.RANDOM_STATE, n_jobs=-1
-            )
-            model.fit(X_train, y_train[:, i])
-            rf_models.append(model)
-        
-        rf_pred = np.column_stack([m.predict(X_test) for m in rf_models])
-        rf_pred = np.abs(rf_pred) / np.sum(np.abs(rf_pred), axis=1, keepdims=True)
-        results['RandomForest'] = {'models': rf_models, 'predictions': rf_pred}
-        
-        # 5. Extra Trees
-        print("5. Extra Trees...")
-        et_models = []
-        for i in range(n_scenarios):
-            model = ExtraTreesRegressor(
-                n_estimators=300, max_depth=12,
-                random_state=self.config.RANDOM_STATE, n_jobs=-1
-            )
-            model.fit(X_train, y_train[:, i])
-            et_models.append(model)
-        
-        et_pred = np.column_stack([m.predict(X_test) for m in et_models])
-        et_pred = np.abs(et_pred) / np.sum(np.abs(et_pred), axis=1, keepdims=True)
-        results['ExtraTrees'] = {'models': et_models, 'predictions': et_pred}
-        
-        # 6. Neural Network. This is the only ensemble member that reserves an
-        # internal validation fraction (10% of the training partition) and stops
-        # early; the boosters above run a fixed 200 rounds.
-        print("6. Neural Network...")
-        nn_model = MLPRegressor(
-            hidden_layer_sizes=(256, 128, 64, 32),
-            activation='relu', solver='adam',
-            learning_rate='adaptive', max_iter=2000,
-            early_stopping=True, validation_fraction=0.1,
-            random_state=self.config.RANDOM_STATE
-        )
-        nn_model.fit(X_train, y_train)
-        nn_pred = nn_model.predict(X_test)
-        nn_pred = np.abs(nn_pred) / np.sum(np.abs(nn_pred), axis=1, keepdims=True)
-        results['NeuralNetwork'] = {'model': nn_model, 'predictions': nn_pred}
-        
-        # Create weighted ensemble
-        print("\n7. Creating Weighted Ensemble...")
-        all_preds = []
-        weights = []
-        
-        for name, result in results.items():
-            pred = result['predictions']
-            mse = mean_squared_error(y_test, pred)
-            weight = 1 / (mse + 1e-6)
-            weights.append(weight)
-            all_preds.append(pred)
-            print(f"   {name}: MSE = {mse:.4f}, Weight = {weight:.2f}")
-        
-        weights = np.array(weights) / np.sum(weights)
-        
-        ensemble_pred = np.zeros_like(y_test)
-        for i, pred in enumerate(all_preds):
-            ensemble_pred += pred * weights[i]
-        ensemble_pred = ensemble_pred / ensemble_pred.sum(axis=1, keepdims=True)
-        
-        ensemble_mse = mean_squared_error(y_test, ensemble_pred)
-        print(f"\n✓ Ensemble MSE: {ensemble_mse:.4f}")
-        
-        self.models = results
-        self.ensemble_weights = weights
-        
-        return results, ensemble_pred
-    
-    def predict_scenarios(self, features_df=None):
+        Returns a table with the held-out error and the weight of every member, and
+        the held-out shares predicted by the ensemble.
         """
-        Predict scenario probabilities.
-        
-        Args:
-            features_df: Features for prediction (uses baseline if None)
-            
-        Returns:
-            Dictionary of scenario probabilities
+        Z_train = self.scaler.fit_transform(np.asarray(X_train))
+        Z_test = self.scaler.transform(np.asarray(X_test))
+        self.models, errors = {}, {}
+        for name, make in self.build_members().items():
+            print(f"  Training {name}")
+            if name == 'NeuralNetwork':     # one model for all scenarios
+                self.models[name] = [make().fit(Z_train, y_train)]
+            else:                           # one model per scenario
+                self.models[name] = [make().fit(Z_train, y_train[:, j])
+                                     for j in range(y_train.shape[1])]
+            errors[name] = mean_squared_error(y_test, self._member_shares(name, Z_test))
+
+        inverse = {name: 1 / (mse + 1e-6) for name, mse in errors.items()}
+        self.ensemble_weights = {name: v / sum(inverse.values()) for name, v in inverse.items()}
+        table = pd.DataFrame({'member': list(errors),
+                              'held_out_mse': list(errors.values()),
+                              'weight': list(self.ensemble_weights.values())})
+        return table, self.predict_shares(X_test)
+
+    def _member_shares(self, name, Z):
+        """Shares predicted by one member for standardized features Z."""
+        if name == 'NeuralNetwork':
+            raw = self.models[name][0].predict(Z)
+        else:
+            raw = np.column_stack([model.predict(Z) for model in self.models[name]])
+        raw = np.abs(raw)
+        return raw / raw.sum(axis=1, keepdims=True)
+
+    def predict_shares(self, X):
+        """Shares predicted by the weighted ensemble, one row per sample."""
+        if not self.models:
+            raise RuntimeError("Train the ensemble first")
+        Z = self.scaler.transform(np.asarray(X))
+        shares = sum(weight * self._member_shares(name, Z)
+                     for name, weight in self.ensemble_weights.items())
+        return shares / shares.sum(axis=1, keepdims=True)
+
+    def feature_importance(self):
         """
-        if features_df is None:
-            # Use baseline parameters
-            baseline_dict = self.baseline.get_baseline_dict()
-            features_df = pd.DataFrame([baseline_dict])
-            features_df = self.create_engineered_features(features_df)
-        
-        X = self.scaler.transform(features_df)
-        
-        predictions = []
-        for name, model_info in self.models.items():
-            if name == 'NeuralNetwork':
-                pred = model_info['model'].predict(X)[0]
-            elif 'models' in model_info:
-                pred = np.array([m.predict(X)[0] for m in model_info['models']])
-            else:
-                continue
-            
-            pred = np.abs(pred) / np.sum(np.abs(pred))
-            predictions.append(pred)
-        
-        # Weighted ensemble prediction
-        final_pred = np.zeros(len(self.scenarios))
-        for i, pred in enumerate(predictions):
-            if i < len(self.ensemble_weights):
-                final_pred += pred * self.ensemble_weights[i]
-        
-        final_pred = final_pred / final_pred.sum()
-        
-        return {scenario: prob for scenario, prob in zip(self.scenarios, final_pred)}
-    
-    def run_monte_carlo(self, n_iterations=None):
+        Mean importance of each feature over the tree-based models. The importances of
+        each model are first scaled to sum to 1, because the packages use different units.
         """
-        Run Monte Carlo simulation for uncertainty quantification.
-        
-        Args:
-            n_iterations: Number of iterations (default from config)
-            
-        Returns:
-            numpy array of shape (n_iterations, n_scenarios)
+        rows = []
+        for models in self.models.values():
+            for model in models:
+                values = np.asarray(getattr(model, 'feature_importances_', []), dtype=float)
+                if values.sum() > 0:
+                    rows.append(values / values.sum())
+        return pd.Series(np.mean(rows, axis=0), index=self.feature_names,
+                         name='importance').sort_values(ascending=False)
+
+    # ------------------------------------------------------------------ uncertainty
+
+    def run_monte_carlo(self, n_iterations=None, uncertain_rates=False):
         """
-        if n_iterations is None:
-            n_iterations = self.config.MC_ITERATIONS
-            
-        print(f"\n" + "="*60)
-        print(f" MONTE CARLO SIMULATION ({n_iterations} iterations) ")
-        print("="*60)
-        
-        mc_results = []
-        
-        for iteration in range(n_iterations):
-            if iteration % (n_iterations // 10) == 0:
-                print(f"  Progress: {iteration}/{n_iterations}", end='\r')
-            
-            # Generate single sample
-            sample_df = self.generate_sample(n_samples=1)
-            sample_df = self.create_engineered_features(sample_df)
-            X_sample = self.scaler.transform(sample_df)
-            
-            # Get predictions from all models
-            preds = []
-            for name, model_info in self.models.items():
-                try:
-                    if name == 'NeuralNetwork':
-                        pred = model_info['model'].predict(X_sample)[0]
-                    elif 'models' in model_info:
-                        pred = np.array([m.predict(X_sample)[0] for m in model_info['models']])
-                    else:
-                        continue
-                    pred = np.abs(pred) / np.sum(np.abs(pred))
-                    preds.append(pred)
-                except:
-                    continue
-            
-            if preds:
-                mc_results.append(np.mean(preds, axis=0))
-        
-        print(f"\n✓ Completed {n_iterations} iterations")
-        
-        mc_results = np.array(mc_results)
-        
-        # Calculate statistics
-        means = mc_results.mean(axis=0) * 100
-        stds = mc_results.std(axis=0) * 100
-        ci_lower = np.percentile(mc_results, 2.5, axis=0) * 100
-        ci_upper = np.percentile(mc_results, 97.5, axis=0) * 100
-        
-        print(f"\n{'Scenario':<25} {'Mean':<10} {'Std':<10} {'95% CI'}")
-        print("-"*60)
-        for i, scenario in enumerate(self.scenarios):
-            print(f"{scenario:<25} {means[i]:>6.1f}%    {stds[i]:>5.1f}%    [{ci_lower[i]:>5.1f}%, {ci_upper[i]:>5.1f}%]")
-        
-        return mc_results
-    
-    def feature_importance_analysis(self, X_train, feature_names):
+        Monte Carlo simulation by direct evaluation of the relation.
+
+        uncertain_rates=False samples the inputs only. uncertain_rates=True also draws
+        the decay rate and the growth term of every scenario from DECAY_RANGE and
+        GROWTH_RANGE, independently. The inputs are the same in both cases.
+
+        Returns the features, the scores, and the shares of all draws.
         """
-        Analyze feature importance across models.
-        
-        Returns:
-            Tuple of (importance array, feature names)
-        """
-        importance_list = []
-        
-        for name, model_info in self.models.items():
-            if 'models' in model_info:
-                for model in model_info['models']:
-                    if hasattr(model, 'feature_importances_'):
-                        importance_list.append(model.feature_importances_)
-        
-        if importance_list:
-            avg_importance = np.mean(importance_list, axis=0)
-            sorted_idx = np.argsort(avg_importance)[::-1]
-            
-            return avg_importance[sorted_idx], np.array(feature_names)[sorted_idx]
-        
-        return None, None
-    
-    def save_results(self, df, probabilities, predictions, mc_results):
-        """Save all results to files."""
-        # Save training data
-        df.to_csv(os.path.join(self.data_dir, 'training_data.csv'), index=False)
-        
-        # Save predictions
-        pd.DataFrame([predictions]).to_csv(
-            os.path.join(self.data_dir, 'predictions.csv'), index=False)
-        
-        # Save Monte Carlo results
-        pd.DataFrame(mc_results, columns=self.scenarios).to_csv(
-            os.path.join(self.data_dir, 'monte_carlo_results.csv'), index=False)
-        
-        # Save configuration
-        config_dict = {
-            'scenarios': self.scenarios,
-            'mcda_weights': self.weights,
-            'time_horizon': self.config.TIME_HORIZON,
-            'n_samples': self.config.N_SAMPLES,
-            'mc_iterations': self.config.MC_ITERATIONS,
-            'random_state': self.config.RANDOM_STATE
-        }
-        with open(os.path.join(self.data_dir, 'config.json'), 'w') as f:
-            json.dump(config_dict, f, indent=2)
-        
-        print(f"\n✓ Results saved to: {self.data_dir}")
+        cfg = self.config
+        n = n_iterations or cfg.MC_ITERATIONS
+        df = self.create_engineered_features(
+            self.generate_sample(n, np.random.default_rng([cfg.RANDOM_STATE, 1])))
+        decay = growth = None
+        if uncertain_rates:
+            rng = np.random.default_rng([cfg.RANDOM_STATE, 2])
+            decay = rng.uniform(*cfg.DECAY_RANGE, size=(n, len(self.scenarios)))
+            growth = rng.uniform(*cfg.GROWTH_RANGE, size=(n, len(self.scenarios)))
+        scores, shares = self.evaluate(df, decay, growth)
+        return df, scores, shares
+
+    def summarize(self, scores, shares):
+        """Mean share, percentile interval, and share of draws in which each scenario ranks first."""
+        low, high = self.config.INTERVAL
+        first = scores.argmax(axis=1)
+        return pd.DataFrame({
+            'scenario': self.scenarios,
+            'mean_share_pct': 100 * shares.mean(axis=0),
+            'sd_pct': 100 * shares.std(axis=0),
+            'lower_pct': 100 * np.percentile(shares, low, axis=0),
+            'upper_pct': 100 * np.percentile(shares, high, axis=0),
+            'mean_score': scores.mean(axis=0),
+            'ranks_first_pct': [100 * float(np.mean(first == j)) for j in range(len(self.scenarios))],
+        })
 
 
 # =============================================================================
-# VISUALIZATION FUNCTIONS
+# FIGURES
 # =============================================================================
 
-def plot_scenario_comparison(predictor, predictions, save_path=None):
-    """Plot scenario probability comparison."""
-    fig, ax = plt.subplots(figsize=(10, 6))
-    
-    scenarios = list(predictions.keys())
-    probs = [predictions[s] * 100 for s in scenarios]
-    colors = [predictor.colors.get(s, '#888888') for s in scenarios]
-    
-    bars = ax.bar(scenarios, probs, color=colors, edgecolor='black', linewidth=1.2)
-    
-    for bar, prob in zip(bars, probs):
-        ax.text(bar.get_x() + bar.get_width()/2, bar.get_height() + 1,
-                f'{prob:.1f}%', ha='center', va='bottom', fontsize=12, fontweight='bold')
-    
-    ax.set_ylabel('Probability (%)', fontsize=12)
-    ax.set_title(f'Scenario Probabilities ({predictor.config.TARGET_YEAR} Projection)', fontsize=14)
-    ax.set_ylim(0, max(probs) * 1.15)
-    
-    plt.tight_layout()
-    
-    if save_path:
-        plt.savefig(save_path, dpi=300, bbox_inches='tight')
-    
-    return fig
+def plot_baseline_shares(predictor, shares, save_path):
+    """Bar chart of the shares at the baseline values."""
+    fig, ax = plt.subplots(figsize=(8, 5))
+    values = 100 * np.asarray(shares)
+    bars = ax.bar(predictor.scenarios, values, color=predictor.config.COLORS, edgecolor='black')
+    for bar, value in zip(bars, values):
+        ax.text(bar.get_x() + bar.get_width() / 2, value + 1, f'{value:.1f}%',
+                ha='center', va='bottom', fontweight='bold')
+    ax.set_ylabel('Normalized share (%)')
+    ax.set_title(f'Shares in {predictor.config.TARGET_YEAR} at the baseline values')
+    ax.set_ylim(0, values.max() * 1.15)
+    fig.tight_layout()
+    fig.savefig(save_path, dpi=300)
+    plt.close(fig)
 
 
-def plot_monte_carlo_distributions(predictor, mc_results, save_path=None):
-    """Plot Monte Carlo distribution histograms."""
-    fig, axes = plt.subplots(2, 2, figsize=(12, 10))
-    axes = axes.flatten()
-    
-    for i, scenario in enumerate(predictor.scenarios):
-        ax = axes[i]
-        data = mc_results[:, i] * 100
-        
-        color = predictor.colors.get(scenario, '#888888')
-        ax.hist(data, bins=50, color=color, alpha=0.7, edgecolor='black')
-        
-        mean = np.mean(data)
-        ci_lower = np.percentile(data, 2.5)
-        ci_upper = np.percentile(data, 97.5)
-        
-        ax.axvline(mean, color='black', linestyle='--', linewidth=2, label=f'Mean: {mean:.1f}%')
-        ax.axvline(ci_lower, color='red', linestyle=':', linewidth=1.5)
-        ax.axvline(ci_upper, color='red', linestyle=':', linewidth=1.5)
-        
-        ax.set_title(scenario, fontsize=12, fontweight='bold')
-        ax.set_xlabel('Probability (%)')
-        ax.set_ylabel('Frequency')
-        ax.legend()
-    
-    plt.suptitle('Monte Carlo Simulation Results', fontsize=14, fontweight='bold')
-    plt.tight_layout()
-    
-    if save_path:
-        plt.savefig(save_path, dpi=300, bbox_inches='tight')
-    
-    return fig
+def plot_monte_carlo(predictor, layers, save_path):
+    """Distribution of the shares: one row per scenario, one column per set of uncertain inputs."""
+    n = len(predictor.scenarios)
+    low, high = predictor.config.INTERVAL
+    fig, axes = plt.subplots(n, len(layers), figsize=(5.5 * len(layers), 2.4 * n), squeeze=False)
+    for col, (title, shares) in enumerate(layers.items()):
+        for row, scenario in enumerate(predictor.scenarios):
+            ax = axes[row][col]
+            values = 100 * shares[:, row]
+            ax.hist(values, bins=50, color=predictor.config.COLORS[row], edgecolor='black', linewidth=0.3)
+            ax.axvline(values.mean(), color='black', linestyle='--', label=f'Mean {values.mean():.1f}%')
+            for q, label in zip(np.percentile(values, [low, high]), (f'{high - low:g}% interval', None)):
+                ax.axvline(q, color='red', linestyle=':', label=label)
+            ax.set_ylabel(f'{scenario}\nDraws')
+            ax.legend(fontsize=8)
+            if row == 0:
+                ax.set_title(title)
+            if row == n - 1:
+                ax.set_xlabel('Normalized share (%)')
+    fig.tight_layout()
+    fig.savefig(save_path, dpi=300)
+    plt.close(fig)
 
 
-def plot_feature_importance(importance, names, top_n=15, save_path=None):
-    """Plot feature importance."""
-    if importance is None:
-        return None
-        
-    fig, ax = plt.subplots(figsize=(10, 8))
-    
-    top_n = min(top_n, len(importance))
-    y_pos = np.arange(top_n)
-    
-    ax.barh(y_pos, importance[:top_n], color='steelblue', edgecolor='black')
-    ax.set_yticks(y_pos)
-    ax.set_yticklabels(names[:top_n])
-    ax.invert_yaxis()
-    ax.set_xlabel('Importance')
-    ax.set_title(f'Top {top_n} Feature Importance', fontsize=14)
-    
-    plt.tight_layout()
-    
-    if save_path:
-        plt.savefig(save_path, dpi=300, bbox_inches='tight')
-    
-    return fig
+def plot_feature_importance(importance, save_path, top_n=15):
+    """Horizontal bar chart of the most important features."""
+    top = importance.head(top_n)[::-1]
+    fig, ax = plt.subplots(figsize=(8, 6))
+    ax.barh(top.index, top.values, color='steelblue', edgecolor='black')
+    ax.set_xlabel('Mean importance in the tree-based models')
+    fig.tight_layout()
+    fig.savefig(save_path, dpi=300)
+    plt.close(fig)
 
 
 # =============================================================================
-# MAIN EXECUTION
+# MAIN PROGRAM
 # =============================================================================
 
 def main():
-    """Main execution function."""
-    print("\n" + "="*70)
-    print(" SCENARIO-BASED GEOPOLITICAL ANALYSIS FRAMEWORK ")
-    print(" Machine Learning Ensemble with Monte Carlo Uncertainty ")
-    print("="*70)
-    
-    # Initialize predictor
+    plt.switch_backend('Agg')       # figures are written to files, not shown
     predictor = ScenarioPredictor()
-    
-    # Generate training data
-    print("\n" + "-"*60)
-    print(" GENERATING TRAINING DATA ")
-    print("-"*60)
-    df, probabilities = predictor.generate_training_data()
-    
-    # Prepare data for ML
-    X = predictor.scaler.fit_transform(df)
+    cfg = predictor.config
+    out = predictor.output_dir
+    os.makedirs(out, exist_ok=True)
+    pd.set_option('display.width', 120, 'display.max_columns', 20)
+
+    print("1. Simulated samples")
+    df, shares = predictor.generate_training_data()
+    print(f"  {len(df)} samples, {len(predictor.baseline.VARIABLES)} inputs, "
+          f"{df.shape[1] - len(predictor.baseline.VARIABLES)} derived features")
+
+    print("\n2. Machine learning ensemble (surrogate check)")
     X_train, X_test, y_train, y_test = train_test_split(
-        X, probabilities, 
-        test_size=predictor.config.TEST_SIZE,
-        random_state=predictor.config.RANDOM_STATE
-    )
-    
-    # Train ensemble
-    results, ensemble_pred = predictor.train_ensemble(X_train, y_train, X_test, y_test)
-    
-    # Make predictions
-    print("\n" + "-"*60)
-    print(f" {predictor.config.TARGET_YEAR} SCENARIO PREDICTIONS ")
-    print("-"*60)
-    predictions = predictor.predict_scenarios()
-    
-    for scenario, prob in predictions.items():
-        print(f"  {scenario:<25} {prob*100:>6.2f}%")
-    
-    # Run Monte Carlo
-    mc_results = predictor.run_monte_carlo()
-    
-    # Feature importance
-    importance, names = predictor.feature_importance_analysis(X_train, predictor.feature_names)
-    
-    # Generate visualizations
-    print("\n" + "-"*60)
-    print(" GENERATING VISUALIZATIONS ")
-    print("-"*60)
-    
-    plot_scenario_comparison(
-        predictor, predictions,
-        os.path.join(predictor.figures_dir, '01_scenario_comparison.png')
-    )
-    
-    plot_monte_carlo_distributions(
-        predictor, mc_results,
-        os.path.join(predictor.figures_dir, '02_monte_carlo_distributions.png')
-    )
-    
-    if importance is not None:
-        plot_feature_importance(
-            importance, names,
-            save_path=os.path.join(predictor.figures_dir, '03_feature_importance.png')
-        )
-    
-    # Save results
-    predictor.save_results(df, probabilities, predictions, mc_results)
-    
-    print("\n" + "="*70)
-    print(" ANALYSIS COMPLETE ")
-    print("="*70)
-    print(f"\n✓ All outputs saved to: {predictor.output_dir}")
-    
-    return predictor, predictions, mc_results
+        df.to_numpy(), shares, test_size=cfg.TEST_SIZE, random_state=cfg.RANDOM_STATE)
+    members, predicted = predictor.train_ensemble(X_train, y_train, X_test, y_test)
+    print(members.to_string(index=False))
+    print(f"  Ensemble on held-out samples: MSE {mean_squared_error(y_test, predicted):.2e}, "
+          f"mean absolute error {100 * mean_absolute_error(y_test, predicted):.2f} percentage points")
+
+    print("\n3. Baseline values")
+    base = predictor.create_engineered_features(predictor.baseline.get_baseline())
+    score, share = predictor.evaluate(base)
+    baseline = pd.DataFrame({
+        'scenario': predictor.scenarios,
+        'score': score[0],
+        'share_pct': 100 * share[0],
+        'share_from_ensemble_pct': 100 * predictor.predict_shares(base)[0]})
+    print(baseline.round(3).to_string(index=False))
+
+    print(f"\n4. Monte Carlo simulation ({cfg.MC_ITERATIONS} draws)")
+    layers, summaries = {}, []
+    for label, uncertain_rates in (("Inputs uncertain", False),
+                                   ("Inputs, decay rates, and growth terms uncertain", True)):
+        _, mc_scores, mc_shares = predictor.run_monte_carlo(uncertain_rates=uncertain_rates)
+        table = predictor.summarize(mc_scores, mc_shares)
+        print(f"  {label}")
+        print(table.round(3).to_string(index=False))
+        table.insert(0, 'uncertain', label)
+        layers[label] = mc_shares
+        summaries.append(table)
+
+    print("\n5. Results")
+    importance = predictor.feature_importance()
+    share_columns = ['share_' + s.replace(' ', '_') for s in predictor.scenarios]
+    training = pd.concat([df, pd.DataFrame(shares, columns=share_columns)], axis=1)
+    training.to_csv(os.path.join(out, 'training_data.csv'), index=False)
+    members.to_csv(os.path.join(out, 'ensemble_members.csv'), index=False)
+    baseline.to_csv(os.path.join(out, 'baseline_shares.csv'), index=False)
+    pd.concat(summaries).to_csv(os.path.join(out, 'monte_carlo_summary.csv'), index=False)
+    for name, mc_shares in zip(('monte_carlo_inputs.csv', 'monte_carlo_inputs_and_rates.csv'), layers.values()):
+        pd.DataFrame(mc_shares, columns=share_columns).to_csv(os.path.join(out, name), index=False)
+    importance.rename_axis('feature').to_csv(os.path.join(out, 'feature_importance.csv'))
+    settings = {name: getattr(cfg, name) for name in dir(cfg) if name.isupper()}
+    with open(os.path.join(out, 'config.json'), 'w', encoding='utf-8') as f:
+        json.dump(settings, f, indent=2)
+    plot_baseline_shares(predictor, share[0], os.path.join(out, 'baseline_shares.png'))
+    plot_monte_carlo(predictor, layers, os.path.join(out, 'monte_carlo.png'))
+    plot_feature_importance(importance, os.path.join(out, 'feature_importance.png'))
+    print(f"  Tables and figures are in {out}")
+    return predictor
 
 
 if __name__ == "__main__":
-    predictor, predictions, mc_results = main()
+    main()

@@ -1,0 +1,40 @@
+cff-version: 1.2.0
+message: "If you use this framework, please cite the article and the software."
+type: software
+title: "Scenario-Based Geopolitical Analysis Framework"
+abstract: "A general framework for comparing geopolitical and strategic scenarios. It combines multi-criteria decision analysis, a machine learning ensemble, and Monte Carlo simulation. It accompanies the article The Northern Sea Route to 2035: maritime infrastructure, governance, and geopolitical competition in the Arctic (Frontiers in Marine Science, 2026)."
+authors:
+  - family-names: Pappas
+    given-names: Konstantinos
+    affiliation: "Texas A&M University"
+  - family-names: Ashkanani
+    given-names: Zainab
+    affiliation: "Texas A&M University"
+version: "1.1"
+license: MIT
+repository-code: "https://github.com/SAAAHco/scenario-analysis-framework"
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.25557590
+    description: "All archived versions of the framework"
+keywords:
+  - scenario analysis
+  - multi-criteria decision analysis
+  - Monte Carlo simulation
+  - machine learning
+  - Northern Sea Route
+preferred-citation:
+  type: article
+  title: "The Northern Sea Route to 2035: maritime infrastructure, governance, and geopolitical competition in the Arctic"
+  authors:
+    - family-names: Pappas
+      given-names: Konstantinos
+      affiliation: "Texas A&M University"
+    - family-names: Ashkanani
+      given-names: Zainab
+      affiliation: "Texas A&M University"
+  journal: "Frontiers in Marine Science"
+  volume: 13
+  start: "2016860"
+  year: 2026
+  doi: 10.3389/fmars.2026.2016860

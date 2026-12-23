@@ -1,92 +1,100 @@
 # -*- coding: utf-8 -*-
 """
 Monte Carlo Analysis Framework for Multi-Criteria Decision Analysis
-====================================================================
+===================================================================
 
-A generalized framework for uncertainty quantification in scenario-based
-geopolitical or strategic analysis using Monte Carlo simulation.
+A general framework that scores scenarios on four criteria (capability, momentum,
+feasibility, and synergy) and propagates the uncertainty of the parameters with
+Monte Carlo simulation. It needs no other file of this repository.
 
-This module provides:
-- Configurable MCDA composite index calculation
-- Parameter uncertainty propagation
-- Statistical analysis and confidence intervals
-- Publication-ready visualizations
+Composite score of a scenario:
 
-Users should customize:
-1. SCENARIOS: Define your scenario names
-2. MCDA_WEIGHTS: Set criteria weights (via AHP methodology)
-3. PARAMETER_CONFIG: Define your variables and distributions
+    L = w1 * capability + w2 * momentum + w3 * feasibility + w4 * synergy
+
+Each criterion is either given directly or computed from its components:
+
+    momentum    = 0.40 * investment + 0.35 * growth + 0.25 * resilience
+    feasibility = timeline * governance / (1 + ln(entities) * friction)
+    synergy     = complementarity * integration / conflict
+
+How to read the results:
+- A share is the score of one scenario divided by the sum of all scores. It is a
+  relative position within the model, not the probability that a scenario occurs.
+- The intervals are percentiles of the simulated draws.
+- Scenarios are compared by the share of draws in which one scores above another.
+  Significance tests are not used: the number of draws is chosen by the user, so a
+  p-value would measure that number and not the strength of the evidence.
+
+To adapt the framework, edit:
+1. MCDAConfig: scenarios and weights
+2. ParameterConfig: parameters of each scenario and their uncertainty
 
 Reference:
-    [Your citation here]
+    Pappas K and Ashkanani Z (2026) The Northern Sea Route to 2035: maritime
+    infrastructure, governance, and geopolitical competition in the Arctic.
+    Front. Mar. Sci. 13:2016860. doi: 10.3389/fmars.2026.2016860
 
-Author: [Your name]
-Version: 1.0
+Authors: Konstantinos Pappas and Zainab Ashkanani
+Version: 1.1
 License: MIT
 """
 
+import os
+
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from scipy import stats
-from scipy.stats import ttest_ind, mannwhitneyu
-import matplotlib.pyplot as plt
-import seaborn as sns
-import warnings
 
-warnings.filterwarnings('ignore')
-
-# Set visualization style
-plt.style.use('seaborn-v0_8-whitegrid')
+# Results go to outputs/ next to this file, or to the folder named in SAF_OUT
+OUT_DIR = os.environ.get(
+    "SAF_OUT", os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs"))
 
 
 # =============================================================================
-# CONFIGURATION - CUSTOMIZE FOR YOUR ANALYSIS
+# CONFIGURATION: REPLACE THE EXAMPLE VALUES WITH YOUR OWN
 # =============================================================================
 
 class MCDAConfig:
-    """
-    Configuration for Multi-Criteria Decision Analysis.
-    
-    CUSTOMIZE THIS CLASS for your research domain.
-    """
-    
-    # Define scenarios
+    """Scenarios, weights, and settings of the simulation."""
+
     SCENARIOS = ['Scenario A', 'Scenario B', 'Scenario C', 'Scenario D']
-    
-    # MCDA criterion weights (derived via AHP - must sum to 1.0)
+
+    # Criterion weights from an analytic hierarchy process (AHP). They must sum to 1.
+    # methods_verification.py shows how to derive them from a comparison matrix.
     WEIGHTS = {
-        'alpha': 0.467,   # Capability criterion
-        'beta': 0.277,    # Momentum criterion
-        'gamma': 0.160,   # Feasibility criterion
-        'delta': 0.096    # Synergy criterion
+        'capability': 0.467,
+        'momentum': 0.277,
+        'feasibility': 0.160,
+        'synergy': 0.096,
     }
-    
-    # Monte Carlo parameters
-    # 10,000 is used for the threshold and weight-stability analyses reported
-    # in Supplementary Section S5. The projection intervals in the main text
-    # (Table 2, Figure 3) use 1,000; see README.
+
+    # Weights of the three components of the momentum criterion
+    MOMENTUM_WEIGHTS = {'investment': 0.40, 'growth': 0.35, 'resilience': 0.25}
+
     N_ITERATIONS = 10000
+    INTERVAL = (2.5, 97.5)      # percentiles of the uncertainty interval
     RANDOM_SEED = 42
-    CONFIDENCE_LEVEL = 0.95
 
 
 class ParameterConfig:
     """
-    Parameter configuration with uncertainty ranges.
-    
-    CUSTOMIZE THIS CLASS with your domain-specific parameters.
-    
-    Each parameter should specify:
-        - base: Central/expected value
-        - uncertainty: Relative uncertainty range (as fraction)
-        - distribution: 'normal', 'uniform', 'beta', 'triangular'
-        - confidence: 'high', 'medium', 'low' (affects uncertainty spread)
+    Parameters of each scenario, on a scale from 0 to 1 unless noted.
+
+    Structure of each entry:
+        base:         central value
+        uncertainty:  half-width of the range, as a fraction of the central value
+        distribution: 'normal', 'uniform', 'triangular', 'beta', or 'fixed'
+        confidence:   'high', 'medium', 'low', or 'very_low'; scales the range
+
+    List either a criterion (momentum, feasibility, synergy) or all of its components.
+    The entries for entities (number of decision-making bodies) and conflict (1 is
+    neutral, lower values mean more conflict) can exceed 1.
     """
-    
-    # Example parameters - REPLACE with your domain variables
+
     PARAMETERS = {
-        # Scenario A parameters
-        'scenario_a': {
+        # Partnership
+        'Scenario A': {
             'capability': {'base': 0.85, 'uncertainty': 0.05, 'distribution': 'normal', 'confidence': 'high'},
             'investment': {'base': 0.60, 'uncertainty': 0.10, 'distribution': 'normal', 'confidence': 'medium'},
             'growth': {'base': 0.75, 'uncertainty': 0.20, 'distribution': 'uniform', 'confidence': 'medium'},
@@ -94,549 +102,239 @@ class ParameterConfig:
             'timeline': {'base': 0.85, 'uncertainty': 0.15, 'distribution': 'triangular', 'confidence': 'medium'},
             'governance': {'base': 0.75, 'uncertainty': 0.10, 'distribution': 'normal', 'confidence': 'medium'},
             'friction': {'base': 0.10, 'uncertainty': 0.20, 'distribution': 'uniform', 'confidence': 'low'},
+            'entities': {'base': 2, 'distribution': 'fixed'},
             'synergy': {'base': 0.80, 'uncertainty': 0.10, 'distribution': 'uniform', 'confidence': 'medium'},
         },
-        
-        # Scenario B parameters
-        'scenario_b': {
+        # Dominance
+        'Scenario B': {
             'capability': {'base': 1.00, 'uncertainty': 0.05, 'distribution': 'normal', 'confidence': 'high'},
             'momentum': {'base': 0.90, 'uncertainty': 0.10, 'distribution': 'normal', 'confidence': 'medium'},
             'timeline': {'base': 0.45, 'uncertainty': 0.10, 'distribution': 'triangular', 'confidence': 'medium'},
             'governance': {'base': 0.60, 'uncertainty': 0.10, 'distribution': 'normal', 'confidence': 'medium'},
             'friction': {'base': 0.30, 'uncertainty': 0.15, 'distribution': 'uniform', 'confidence': 'low'},
+            'entities': {'base': 2, 'distribution': 'fixed'},
             'synergy': {'base': 0.80, 'uncertainty': 0.10, 'distribution': 'uniform', 'confidence': 'low'},
         },
-        
-        # Scenario C parameters
-        'scenario_c': {
+        # Challenge
+        'Scenario C': {
             'capability': {'base': 0.15, 'uncertainty': 0.15, 'distribution': 'normal', 'confidence': 'medium'},
             'momentum': {'base': 0.15, 'uncertainty': 0.20, 'distribution': 'uniform', 'confidence': 'low'},
             'feasibility': {'base': 0.05, 'uncertainty': 0.30, 'distribution': 'uniform', 'confidence': 'low'},
             'synergy': {'base': 0.10, 'uncertainty': 0.50, 'distribution': 'uniform', 'confidence': 'low'},
         },
-        
-        # Scenario D parameters
-        'scenario_d': {
-            'base_index': {'base': 0.25, 'uncertainty': 0.20, 'distribution': 'uniform', 'confidence': 'low'},
+        # Fragmentation
+        'Scenario D': {
+            'capability': {'base': 0.30, 'uncertainty': 0.20, 'distribution': 'uniform', 'confidence': 'low'},
+            'momentum': {'base': 0.20, 'uncertainty': 0.20, 'distribution': 'uniform', 'confidence': 'low'},
+            'feasibility': {'base': 0.30, 'uncertainty': 0.20, 'distribution': 'uniform', 'confidence': 'low'},
+            'synergy': {'base': 0.00, 'distribution': 'fixed'},
         },
     }
-    
-    @classmethod
-    def get_uncertainty_multiplier(cls, confidence):
-        """Get uncertainty multiplier based on confidence level."""
-        multipliers = {
-            'high': 0.5,      # Narrow uncertainty
-            'medium': 1.0,    # Standard uncertainty
-            'low': 1.5,       # Wide uncertainty
-            'very_low': 2.0   # Very wide uncertainty
-        }
-        return multipliers.get(confidence, 1.0)
+
+    # Factor applied to the uncertainty of a parameter, by confidence in its value
+    CONFIDENCE_FACTOR = {'high': 0.5, 'medium': 1.0, 'low': 1.5, 'very_low': 2.0}
 
 
 # =============================================================================
-# MONTE CARLO SIMULATION ENGINE
+# SIMULATION
 # =============================================================================
 
 class MonteCarloMCDA:
-    """
-    Monte Carlo simulation engine for MCDA-based scenario analysis.
-    """
-    
+    """Monte Carlo simulation of the composite scores."""
+
+    CRITERIA = ('capability', 'momentum', 'feasibility', 'synergy')
+
     def __init__(self, config=MCDAConfig, params=ParameterConfig):
-        """
-        Initialize Monte Carlo engine.
-        
-        Args:
-            config: MCDA configuration class
-            params: Parameter configuration class
-        """
+        for name in ('WEIGHTS', 'MOMENTUM_WEIGHTS'):
+            total = sum(getattr(config, name).values())
+            if abs(total - 1.0) > 1e-6:
+                raise ValueError(f"{name} must sum to 1, got {total:.4f}")
+        missing = [s for s in config.SCENARIOS if s not in params.PARAMETERS]
+        if missing:
+            raise ValueError("ParameterConfig has no parameters for: " + ", ".join(missing))
         self.config = config
         self.params = params
-        self.scenarios = config.SCENARIOS
-        self.weights = config.WEIGHTS
-        self.results = None
-        
-        # Validate weights
-        weight_sum = sum(self.weights.values())
-        if abs(weight_sum - 1.0) > 0.001:
-            raise ValueError(f"Weights must sum to 1.0, got {weight_sum}")
-    
-    def sample_parameter(self, param_config):
-        """
-        Sample a parameter value based on its configuration.
-        
-        Args:
-            param_config: Dictionary with base, uncertainty, distribution, confidence
-            
-        Returns:
-            Sampled value
-        """
-        base = param_config['base']
-        uncertainty = param_config['uncertainty']
-        dist = param_config['distribution']
-        confidence = param_config.get('confidence', 'medium')
-        
-        # Adjust uncertainty based on confidence
-        multiplier = self.params.get_uncertainty_multiplier(confidence)
-        uncertainty = uncertainty * multiplier
-        
-        # Calculate bounds
-        low = base * (1 - uncertainty)
-        high = base * (1 + uncertainty)
-        
-        if dist == 'normal':
-            # Normal distribution centered on base value
-            std = (high - low) / 4  # 95% within range
-            return np.random.normal(base, std)
-        
+        self.scenarios = list(config.SCENARIOS)
+        self.weights = np.array([config.WEIGHTS[c] for c in self.CRITERIA])
+        self.scores = None      # one row per draw, one column per scenario
+        self.shares = None
+
+    def sample_parameter(self, cfg, n, rng):
+        """n draws of one parameter. Negative draws are set to zero."""
+        base, dist = float(cfg['base']), cfg['distribution']
+        if dist == 'fixed':
+            return np.full(n, base)
+        half = abs(base) * cfg['uncertainty'] * self.params.CONFIDENCE_FACTOR[cfg['confidence']]
+        low, high = base - half, base + half
+        if half == 0:
+            values = np.full(n, base)
+        elif dist == 'normal':
+            values = rng.normal(base, half / 2, n)      # about 95% of draws fall in the range
         elif dist == 'uniform':
-            return np.random.uniform(low, high)
-        
-        elif dist == 'beta':
-            # Scale beta to desired range
-            alpha = param_config.get('alpha', 2)
-            beta_param = param_config.get('beta', 2)
-            sample = np.random.beta(alpha, beta_param)
-            return low + sample * (high - low)
-        
+            values = rng.uniform(low, high, n)
         elif dist == 'triangular':
-            return np.random.triangular(low, base, high)
-        
+            values = rng.triangular(low, base, high, n)
+        elif dist == 'beta':
+            values = low + rng.beta(cfg.get('alpha', 2), cfg.get('beta', 2), n) * (high - low)
         else:
-            return np.random.uniform(low, high)
-    
-    def calculate_scenario_index(self, scenario_key, scenario_params):
+            raise ValueError(f"Unknown distribution '{dist}'")
+        return np.maximum(values, 0)
+
+    def criterion_scores(self, p):
         """
-        Calculate composite MCDA index for a scenario.
-        
-        CUSTOMIZE THIS METHOD for your scenario logic.
-        
-        Args:
-            scenario_key: Scenario identifier
-            scenario_params: Sampled parameters for this iteration
-            
-        Returns:
-            Composite index value
+        Scores on the four criteria, from a dictionary of parameter values. A criterion
+        that is not listed is computed from its components.
         """
-        w = self.weights
-        
-        if scenario_key == 'scenario_a':
-            # Scenario A: Partnership scenario
-            C = scenario_params.get('capability', 0.85)
-            
-            # Momentum: weighted combination
-            M_inv = scenario_params.get('investment', 0.60)
-            M_growth = scenario_params.get('growth', 0.75)
-            M_res = scenario_params.get('resilience', 0.65)
-            M = 0.4 * M_inv + 0.35 * M_growth + 0.25 * M_res
-            
-            # Feasibility: governance adjusted by friction
-            Ti = scenario_params.get('timeline', 0.85)
-            Gi = scenario_params.get('governance', 0.75)
-            sigma = scenario_params.get('friction', 0.10)
-            n_entities = 2  # Number of coordinating entities
-            F = (Ti * Gi) / (1 + np.log(n_entities) * sigma)
-            
-            # Synergy
-            S = scenario_params.get('synergy', 0.80)
-            
-            L = w['alpha']*C + w['beta']*M + w['gamma']*F + w['delta']*S
-            
-        elif scenario_key == 'scenario_b':
-            # Scenario B: Dominance scenario
-            C = scenario_params.get('capability', 1.00)
-            M = scenario_params.get('momentum', 0.90)
-            
-            Ti = scenario_params.get('timeline', 0.45)
-            Gi = scenario_params.get('governance', 0.60)
-            sigma = scenario_params.get('friction', 0.30)
-            F = (Ti * Gi) / (1 + np.log(2) * sigma)
-            
-            S = scenario_params.get('synergy', 0.80)
-            
-            L = w['alpha']*C + w['beta']*M + w['gamma']*F + w['delta']*S
-            
-        elif scenario_key == 'scenario_c':
-            # Scenario C: Challenge scenario
-            C = scenario_params.get('capability', 0.15)
-            M = scenario_params.get('momentum', 0.15)
-            F = scenario_params.get('feasibility', 0.05)
-            S = scenario_params.get('synergy', 0.10)
-            
-            L = w['alpha']*C + w['beta']*M + w['gamma']*F + w['delta']*S
-            
-        elif scenario_key == 'scenario_d':
-            # Scenario D: Fragmentation
-            L = scenario_params.get('base_index', 0.25)
-            
-        else:
-            L = 0.1  # Default fallback
-        
-        return L
-    
+        momentum, feasibility, synergy = p.get('momentum'), p.get('feasibility'), p.get('synergy')
+        if momentum is None:
+            momentum = sum(w * p[k] for k, w in self.config.MOMENTUM_WEIGHTS.items())
+        if feasibility is None:
+            feasibility = p['timeline'] * p['governance'] / (1 + np.log(p['entities']) * p['friction'])
+        if synergy is None:
+            synergy = p['complementarity'] * p['integration'] / p['conflict']
+        return np.column_stack([p['capability'], momentum, feasibility, synergy])
+
+    def central_criteria(self):
+        """Criterion scores at the central values, one row per scenario."""
+        return np.vstack([
+            self.criterion_scores({k: float(v['base']) for k, v in self.params.PARAMETERS[s].items()})
+            for s in self.scenarios])
+
     def run_simulation(self, n_iterations=None):
-        """
-        Run Monte Carlo simulation.
-        
-        Args:
-            n_iterations: Number of iterations (default from config)
-            
-        Returns:
-            Dictionary with results for each scenario
-        """
-        if n_iterations is None:
-            n_iterations = self.config.N_ITERATIONS
-        
-        np.random.seed(self.config.RANDOM_SEED)
-        
-        # Initialize results storage
-        results = {scenario: [] for scenario in self.scenarios}
-        
-        # Map scenario names to parameter keys
-        scenario_keys = ['scenario_a', 'scenario_b', 'scenario_c', 'scenario_d']
-        
-        for iteration in range(n_iterations):
-            if iteration % (n_iterations // 10) == 0:
-                print(f"  Progress: {iteration}/{n_iterations}", end='\r')
-            
-            # Sample all parameters
-            sampled_indices = []
-            
-            for i, (scenario, param_key) in enumerate(zip(self.scenarios, scenario_keys)):
-                scenario_params = {}
-                
-                if param_key in self.params.PARAMETERS:
-                    for param_name, param_config in self.params.PARAMETERS[param_key].items():
-                        scenario_params[param_name] = self.sample_parameter(param_config)
-                
-                # Calculate scenario index
-                L = self.calculate_scenario_index(param_key, scenario_params)
-                sampled_indices.append(max(L, 0.001))  # Ensure positive
-            
-            # Normalize to probabilities
-            total = sum(sampled_indices)
-            for i, scenario in enumerate(self.scenarios):
-                results[scenario].append(sampled_indices[i] / total)
-        
-        print(f"\n✓ Completed {n_iterations} iterations")
-        
-        self.results = results
-        return results
-    
+        """Draw all parameters, then compute the scores and the shares of every scenario."""
+        n = n_iterations or self.config.N_ITERATIONS
+        rng = np.random.default_rng(self.config.RANDOM_SEED)
+        scores = {}
+        for s in self.scenarios:
+            draws = {k: self.sample_parameter(v, n, rng) for k, v in self.params.PARAMETERS[s].items()}
+            scores[s] = self.criterion_scores(draws) @ self.weights
+        self.scores = pd.DataFrame(scores)
+        self.shares = self.scores.div(self.scores.sum(axis=1), axis=0)
+        return self.shares
+
     def analyze_results(self):
-        """
-        Calculate comprehensive statistics from simulation results.
-        
-        Returns:
-            Dictionary with statistics for each scenario
-        """
-        if self.results is None:
-            raise ValueError("Run simulation first")
-        
-        stats_summary = {}
-        
-        for scenario, values in self.results.items():
-            values = np.array(values) * 100  # Convert to percentages
-            
-            stats_summary[scenario] = {
-                'mean': np.mean(values),
-                'median': np.median(values),
-                'std': np.std(values),
-                'var': np.var(values),
-                'ci_lower': np.percentile(values, 2.5),
-                'ci_upper': np.percentile(values, 97.5),
-                'ci_90_lower': np.percentile(values, 5),
-                'ci_90_upper': np.percentile(values, 95),
-                'min': np.min(values),
-                'max': np.max(values),
-                'skewness': stats.skew(values),
-                'kurtosis': stats.kurtosis(values),
-                'iqr': np.percentile(values, 75) - np.percentile(values, 25),
-            }
-        
-        return stats_summary
-    
-    def statistical_tests(self):
-        """
-        Perform statistical hypothesis tests between scenarios.
-        
-        Returns:
-            Dictionary with test results
-        """
-        if self.results is None:
-            raise ValueError("Run simulation first")
-        
-        tests = {}
-        scenarios = list(self.results.keys())
-        
-        # Pairwise comparisons
-        for i in range(len(scenarios)):
-            for j in range(i+1, len(scenarios)):
-                s1, s2 = scenarios[i], scenarios[j]
-                v1, v2 = np.array(self.results[s1]), np.array(self.results[s2])
-                
-                # T-test
-                t_stat, t_pval = ttest_ind(v1, v2)
-                
-                # Mann-Whitney U test (non-parametric)
-                u_stat, u_pval = mannwhitneyu(v1, v2, alternative='two-sided')
-                
-                # Effect size (Cohen's d)
-                pooled_std = np.sqrt((v1.std()**2 + v2.std()**2) / 2)
-                cohens_d = (v1.mean() - v2.mean()) / pooled_std
-                
-                tests[f"{s1} vs {s2}"] = {
-                    't_statistic': t_stat,
-                    't_pvalue': t_pval,
-                    'u_statistic': u_stat,
-                    'u_pvalue': u_pval,
-                    'cohens_d': cohens_d,
-                    'significant_005': t_pval < 0.05,
-                    'significant_001': t_pval < 0.01,
-                }
-        
-        return tests
+        """Statistics of the shares in percent, one row per scenario."""
+        self._require_results()
+        low, high = self.config.INTERVAL
+        x = 100 * self.shares
+        first = self.scores.to_numpy().argmax(axis=1)
+        return pd.DataFrame({
+            'mean': x.mean(),
+            'median': x.median(),
+            'sd': x.std(ddof=0),
+            'lower': x.quantile(low / 100),
+            'upper': x.quantile(high / 100),
+            'min': x.min(),
+            'max': x.max(),
+            'skewness': stats.skew(x.to_numpy()),
+            'kurtosis': stats.kurtosis(x.to_numpy()),
+            'mean_score': self.scores.mean(),
+            'ranks_first_pct': [100 * float(np.mean(first == j)) for j in range(len(self.scenarios))],
+        }).rename_axis('scenario')
+
+    def pairwise_comparison(self):
+        """Percentage of draws in which the scenario of the row scores above that of the column."""
+        self._require_results()
+        table = pd.DataFrame(index=self.scenarios, columns=self.scenarios, dtype=float)
+        for a in self.scenarios:
+            for b in self.scenarios:
+                if a != b:
+                    table.loc[a, b] = 100 * float((self.scores[a] > self.scores[b]).mean())
+        return table.rename_axis('scenario')
+
+    def _require_results(self):
+        if self.shares is None:
+            raise RuntimeError("Run the simulation first")
 
 
 # =============================================================================
-# VISUALIZATION FUNCTIONS
+# FIGURES
 # =============================================================================
 
-def plot_distributions(mc_engine, figsize=(14, 10), save_path=None):
-    """
-    Create comprehensive distribution visualization.
-    
-    Args:
-        mc_engine: MonteCarloMCDA instance with results
-        figsize: Figure size tuple
-        save_path: Path to save figure (optional)
-    """
-    results = mc_engine.results
-    stats_summary = mc_engine.analyze_results()
-    
-    n_scenarios = len(mc_engine.scenarios)
-    n_cols = 2
-    n_rows = (n_scenarios + 1) // 2
-    
-    fig, axes = plt.subplots(n_rows, n_cols, figsize=figsize)
-    axes = axes.flatten()
-    
-    colors = plt.cm.Set2(np.linspace(0, 1, n_scenarios))
-    
-    for i, (scenario, values) in enumerate(results.items()):
-        ax = axes[i]
-        values_pct = np.array(values) * 100
-        stats_s = stats_summary[scenario]
-        
-        # Histogram with KDE
-        ax.hist(values_pct, bins=50, density=True, alpha=0.7, 
-                color=colors[i], edgecolor='black', linewidth=0.5)
-        
-        # KDE overlay
-        kde = stats.gaussian_kde(values_pct)
-        x_range = np.linspace(values_pct.min(), values_pct.max(), 200)
-        ax.plot(x_range, kde(x_range), 'k-', linewidth=2)
-        
-        # Mean and CI lines
-        ax.axvline(stats_s['mean'], color='red', linestyle='--', 
-                   linewidth=2, label=f"Mean: {stats_s['mean']:.1f}%")
-        ax.axvline(stats_s['ci_lower'], color='darkred', linestyle=':', linewidth=1.5)
-        ax.axvline(stats_s['ci_upper'], color='darkred', linestyle=':', linewidth=1.5)
-        
-        # Fill CI region
-        ax.axvspan(stats_s['ci_lower'], stats_s['ci_upper'], 
-                   alpha=0.2, color='red', label='95% CI')
-        
-        ax.set_title(f"{scenario}", fontsize=12, fontweight='bold')
-        ax.set_xlabel('Probability (%)')
+def _colors(n):
+    return plt.cm.Set2(np.arange(n) % 8)
+
+
+def plot_distributions(engine, save_path):
+    """Histogram and density of the shares of every scenario."""
+    summary = engine.analyze_results()
+    n = len(engine.scenarios)
+    rows = (n + 1) // 2
+    fig, axes = plt.subplots(rows, 2, figsize=(12, 4 * rows), squeeze=False)
+    axes = axes.ravel()
+    for ax, scenario, color in zip(axes, engine.scenarios, _colors(n)):
+        values = 100 * engine.shares[scenario].to_numpy()
+        s = summary.loc[scenario]
+        ax.hist(values, bins=50, density=True, color=color, edgecolor='black', linewidth=0.4)
+        if values.std() > 1e-9:
+            grid = np.linspace(values.min(), values.max(), 200)
+            ax.plot(grid, stats.gaussian_kde(values)(grid), color='black')
+        ax.axvline(s['mean'], color='red', linestyle='--', label=f"Mean {s['mean']:.1f}%")
+        ax.axvspan(s['lower'], s['upper'], color='lightgray', alpha=0.5, zorder=0, label=_interval_name(engine))
+        ax.set_title(scenario, fontweight='bold')
+        ax.set_xlabel('Normalized share (%)')
         ax.set_ylabel('Density')
-        ax.legend(loc='upper right', fontsize=9)
-    
-    # Hide unused subplots
-    for j in range(i+1, len(axes)):
-        axes[j].set_visible(False)
-    
-    plt.suptitle('Monte Carlo Simulation Results', fontsize=14, fontweight='bold', y=1.02)
-    plt.tight_layout()
-    
-    if save_path:
-        plt.savefig(save_path, dpi=300, bbox_inches='tight')
-    
-    return fig
+        ax.legend(fontsize=9)
+    for ax in axes[n:]:
+        ax.set_visible(False)
+    fig.tight_layout()
+    fig.savefig(save_path, dpi=300)
+    plt.close(fig)
 
 
-def plot_summary_bar(mc_engine, figsize=(10, 6), save_path=None):
-    """
-    Create summary bar chart with confidence intervals.
-    """
-    stats_summary = mc_engine.analyze_results()
-    
-    fig, ax = plt.subplots(figsize=figsize)
-    
-    scenarios = list(stats_summary.keys())
-    means = [stats_summary[s]['mean'] for s in scenarios]
-    ci_lower = [stats_summary[s]['ci_lower'] for s in scenarios]
-    ci_upper = [stats_summary[s]['ci_upper'] for s in scenarios]
-    
-    # Calculate error bars
-    errors_lower = [m - l for m, l in zip(means, ci_lower)]
-    errors_upper = [u - m for m, u in zip(means, ci_upper)]
-    
-    x_pos = np.arange(len(scenarios))
-    colors = plt.cm.Set2(np.linspace(0, 1, len(scenarios)))
-    
-    bars = ax.bar(x_pos, means, yerr=[errors_lower, errors_upper],
-                  capsize=8, color=colors, edgecolor='black', linewidth=1.5)
-    
-    # Add value labels
-    for bar, mean in zip(bars, means):
-        ax.text(bar.get_x() + bar.get_width()/2, bar.get_height() + max(errors_upper)*0.1,
-                f'{mean:.1f}%', ha='center', va='bottom', fontsize=11, fontweight='bold')
-    
-    ax.set_xticks(x_pos)
-    ax.set_xticklabels(scenarios, rotation=45, ha='right', fontsize=11)
-    ax.set_ylabel('Probability (%)', fontsize=12)
-    ax.set_title('Scenario Probabilities with 95% Confidence Intervals', fontsize=14, fontweight='bold')
-    ax.set_ylim(0, max(ci_upper) * 1.2)
-    ax.grid(axis='y', alpha=0.3)
-    
-    plt.tight_layout()
-    
-    if save_path:
-        plt.savefig(save_path, dpi=300, bbox_inches='tight')
-    
-    return fig
+def plot_summary_bar(engine, save_path):
+    """Mean share of every scenario with its uncertainty interval."""
+    summary = engine.analyze_results()
+    mean = summary['mean'].to_numpy()
+    errors = [mean - summary['lower'].to_numpy(), summary['upper'].to_numpy() - mean]
+    fig, ax = plt.subplots(figsize=(9, 5.5))
+    ax.bar(engine.scenarios, mean, yerr=errors, capsize=7, color=_colors(len(mean)), edgecolor='black')
+    for j, value in enumerate(mean):
+        ax.text(j, summary['upper'].iloc[j] + 1, f'{value:.1f}%', ha='center', va='bottom', fontweight='bold')
+    ax.set_ylabel('Normalized share (%)')
+    ax.set_title(f'Mean share with {_interval_name(engine)}')
+    ax.set_ylim(0, summary['upper'].max() * 1.2)
+    fig.tight_layout()
+    fig.savefig(save_path, dpi=300)
+    plt.close(fig)
 
 
-def plot_boxplot_comparison(mc_engine, figsize=(10, 6), save_path=None):
-    """
-    Create box plot comparison of scenarios.
-    """
-    fig, ax = plt.subplots(figsize=figsize)
-    
-    data = [np.array(mc_engine.results[s]) * 100 for s in mc_engine.scenarios]
-    
-    bp = ax.boxplot(data, patch_artist=True, labels=mc_engine.scenarios)
-    
-    colors = plt.cm.Set2(np.linspace(0, 1, len(mc_engine.scenarios)))
-    for patch, color in zip(bp['boxes'], colors):
-        patch.set_facecolor(color)
-        patch.set_alpha(0.7)
-    
-    ax.set_ylabel('Probability (%)', fontsize=12)
-    ax.set_title('Scenario Probability Distributions', fontsize=14, fontweight='bold')
-    ax.grid(axis='y', alpha=0.3)
-    
-    plt.tight_layout()
-    
-    if save_path:
-        plt.savefig(save_path, dpi=300, bbox_inches='tight')
-    
-    return fig
+def _interval_name(engine):
+    low, high = engine.config.INTERVAL
+    return f'{high - low:g}% interval'
 
 
 # =============================================================================
-# RESULTS REPORTING
+# MAIN PROGRAM
 # =============================================================================
 
-def print_results_table(mc_engine):
-    """Print formatted results table."""
-    stats_summary = mc_engine.analyze_results()
-    
-    print("\n" + "="*70)
-    print(" MONTE CARLO RESULTS ")
-    print("="*70)
-    
-    print(f"\n{'Scenario':<20} {'Mean':<10} {'Std':<10} {'95% CI':<20}")
-    print("-"*60)
-    
-    for scenario, stats_s in stats_summary.items():
-        ci_str = f"[{stats_s['ci_lower']:.1f}%, {stats_s['ci_upper']:.1f}%]"
-        print(f"{scenario:<20} {stats_s['mean']:>6.1f}%    {stats_s['std']:>5.1f}%    {ci_str}")
-    
-    print("\n" + "-"*60)
-    print("Detailed Statistics:")
-    print("-"*60)
-    
-    df = pd.DataFrame(stats_summary).T
-    df = df.round(2)
-    print(df[['mean', 'median', 'std', 'ci_lower', 'ci_upper', 'skewness', 'kurtosis']])
+def export_results(engine, output_path=None):
+    """Write the draws, the statistics, the comparison, and the figures. Returns the folder."""
+    out = output_path or os.path.join(OUT_DIR, "monte_carlo")
+    os.makedirs(out, exist_ok=True)
+    engine.shares.to_csv(os.path.join(out, 'shares.csv'), index=False)
+    engine.scores.to_csv(os.path.join(out, 'scores.csv'), index=False)
+    engine.analyze_results().to_csv(os.path.join(out, 'statistics.csv'))
+    engine.pairwise_comparison().to_csv(os.path.join(out, 'pairwise_comparison.csv'))
+    plot_distributions(engine, os.path.join(out, 'distributions.png'))
+    plot_summary_bar(engine, os.path.join(out, 'summary.png'))
+    return out
 
-
-def export_results(mc_engine, output_path='mc_results'):
-    """Export results to CSV files."""
-    import os
-    
-    os.makedirs(output_path, exist_ok=True)
-    
-    # Raw results
-    df_raw = pd.DataFrame(mc_engine.results)
-    df_raw.to_csv(os.path.join(output_path, 'raw_results.csv'), index=False)
-    
-    # Summary statistics
-    stats_summary = mc_engine.analyze_results()
-    df_stats = pd.DataFrame(stats_summary).T
-    df_stats.to_csv(os.path.join(output_path, 'statistics.csv'))
-    
-    # Statistical tests
-    tests = mc_engine.statistical_tests()
-    df_tests = pd.DataFrame(tests).T
-    df_tests.to_csv(os.path.join(output_path, 'statistical_tests.csv'))
-    
-    print(f"✓ Results exported to: {output_path}/")
-
-
-# =============================================================================
-# MAIN EXECUTION
-# =============================================================================
 
 def main():
-    """Main execution function."""
-    print("\n" + "="*70)
-    print(" MONTE CARLO MCDA ANALYSIS FRAMEWORK ")
-    print("="*70)
-    
-    # Initialize engine
-    mc_engine = MonteCarloMCDA()
-    
-    # Run simulation
-    print("\nRunning Monte Carlo Simulation...")
-    results = mc_engine.run_simulation()
-    
-    # Print results
-    print_results_table(mc_engine)
-    
-    # Statistical tests
-    print("\n" + "="*70)
-    print(" STATISTICAL TESTS ")
-    print("="*70)
-    
-    tests = mc_engine.statistical_tests()
-    for comparison, test_results in tests.items():
-        sig = "***" if test_results['significant_001'] else ("**" if test_results['significant_005'] else "")
-        print(f"\n{comparison}: t={test_results['t_statistic']:.3f}, p={test_results['t_pvalue']:.4f} {sig}")
-        print(f"  Cohen's d: {test_results['cohens_d']:.3f}")
-    
-    # Generate visualizations
-    print("\n" + "-"*60)
-    print(" GENERATING VISUALIZATIONS ")
-    print("-"*60)
-    
-    plot_distributions(mc_engine, save_path='mc_distributions.png')
-    plot_summary_bar(mc_engine, save_path='mc_summary.png')
-    plot_boxplot_comparison(mc_engine, save_path='mc_boxplot.png')
-    
-    print("✓ Visualizations saved")
-    
-    # Export results
-    export_results(mc_engine)
-    
-    print("\n" + "="*70)
-    print(" ANALYSIS COMPLETE ")
-    print("="*70)
-    
-    return mc_engine
+    plt.switch_backend('Agg')       # figures are written to files, not shown
+    pd.set_option('display.width', 120, 'display.max_columns', 20)
+    engine = MonteCarloMCDA()
+    engine.run_simulation()
+    print(f"Monte Carlo simulation with {len(engine.shares)} draws")
+    print("\nNormalized shares (%), mean score, and percentage of draws ranked first")
+    print(engine.analyze_results()[['mean', 'median', 'sd', 'lower', 'upper', 'mean_score', 'ranks_first_pct']]
+          .round(3).to_string())
+    print("\nPercentage of draws in which the scenario of the row scores above that of the column")
+    print(engine.pairwise_comparison().round(1).to_string(na_rep='-'))
+    print(f"\nTables and figures are in {export_results(engine)}")
+    return engine
 
 
 if __name__ == "__main__":
-    mc_engine = main()
+    main()

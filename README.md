@@ -1,298 +1,182 @@
 # Scenario-Based Geopolitical Analysis Framework
 
-A generalized machine learning and Monte Carlo simulation framework for multi-scenario geopolitical and strategic analysis.
-
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25557590.svg)](https://doi.org/10.5281/zenodo.25557590)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
----
+A general framework for comparing geopolitical and strategic scenarios. It combines multi-criteria decision analysis (MCDA), a machine learning ensemble, and Monte Carlo simulation.
 
-## Overview
+The framework accompanies this article:
 
-This repository provides the machine learning and simulation code for
-scenario-based geopolitical analysis:
+> Pappas K and Ashkanani Z (2026) The Northern Sea Route to 2035: maritime infrastructure, governance, and geopolitical competition in the Arctic. *Front. Mar. Sci.* 13:2016860. doi: [10.3389/fmars.2026.2016860](https://doi.org/10.3389/fmars.2026.2016860)
 
-- **Multi-Criteria Decision Analysis (MCDA)** with AHP-derived weights
-- **Ensemble Machine Learning** (6 algorithms with inverse-error weighting)
-- **Monte Carlo Simulation** for uncertainty quantification
-- **Reproducible pipeline** with fixed seeds and documented iteration counts
-
-The framework is designed to be domain-agnostic: customize the configuration classes with your own variables, scenarios, and logic.
+This repository holds the general framework with example values. The scripts that produced every number in the article, the original analysis scripts, and the 5,000 training samples are published with the article as Supplementary Code.
 
 ---
 
-## Features
+## Files
 
-- **Configurable Scenarios**: Define 2-6 scenarios with custom probability logic
-- **MCDA Integration**: Four-criterion framework (Capability, Momentum, Feasibility, Synergy)
-- **ML Ensemble**: XGBoost, LightGBM, CatBoost, Random Forest, Extra Trees, Neural Network
-- **Monte Carlo**: 10,000+ iterations with percentile intervals
-- **Diagnostic plots**: Distribution plots, bar charts, feature importance
-- **Export**: CSV, JSON, and optional Word reports
-
----
-
-## Repository Structure
-
-```
-├── scenario_ml_framework.py    # Main ML ensemble framework
-├── monte_carlo_framework.py    # Monte Carlo simulation engine
-├── methods_verification.py     # MCDA weight stability and nested cross-validation
-├── nested_cv.py                # Standalone resumable nested cross-validation
-├── requirements.txt            # Python dependencies
-├── CODEBOOK_TEMPLATE.md        # Variable documentation template
-├── README.md                   # This file
-│
-├── .gitignore                  # Excludes generated outputs and local data
-│
-├── data/                       # Inputs (override with SAF_DATA); see data/README.md
-└── outputs/                    # Generated outputs (override with SAF_OUT)
-```
+| File | What it does |
+|------|--------------|
+| `scenario_ml_framework.py` | Scores the scenarios, fits the six-member ensemble as a check of the scoring relation, and runs the Monte Carlo simulation |
+| `monte_carlo_framework.py` | Monte Carlo simulation of the composite MCDA score; needs no other file |
+| `methods_verification.py` | Recomputes the criterion weights and the weight tests published in the article, and checks the two examples |
+| `nested_cv.py` | Optional nested cross-validation, for users who tune the ensemble |
+| `CODEBOOK_TEMPLATE.md` | Template for documenting your variables |
+| `requirements.txt` | Python packages |
+| `CITATION.cff` | Citation data |
+| `CHANGELOG.md` | Changes in each version |
 
 ---
 
-## Quick Start
-
-### 1. Installation
+## Quick start
 
 ```bash
-# Clone repository
-# The repository URL is withheld while the associated manuscript is under
-# double anonymized review; it will be inserted here on acceptance.
-git clone <REPOSITORY-URL-WITHHELD-DURING-ANONYMIZED-REVIEW>
+git clone https://github.com/SAAAHco/scenario-analysis-framework.git
 cd scenario-analysis-framework
-
-# Install dependencies
 pip install -r requirements.txt
+
+python scenario_ml_framework.py    # scoring relation, ensemble, and Monte Carlo simulation
+python monte_carlo_framework.py    # Monte Carlo simulation of the composite score
+python methods_verification.py     # published weights and weight tests
+python nested_cv.py                # optional, takes about 5 minutes
 ```
 
-### 2. Customize Configuration
-
-Edit the configuration classes in `scenario_ml_framework.py`:
-
-```python
-class ScenarioConfig:
-    # Define your scenarios
-    SCENARIOS = [
-        'Partnership Scenario',
-        'Dominance Scenario',
-        'Competition Scenario',
-        'Coalition Scenario'
-    ]
-    
-    # Set MCDA weights (must sum to 1.0)
-    MCDA_WEIGHTS = {
-        'capability': 0.467,
-        'momentum': 0.277,
-        'feasibility': 0.160,
-        'synergy': 0.096
-    }
-```
-
-```python
-class BaselineParameters:
-    # Define your domain variables
-    VARIABLES = {
-        'actor_a_capability': {
-            'baseline': 40,
-            'low': 35, 'base': 45, 'high': 55,
-            'distribution': 'normal',
-            'params': {'mean': 40, 'std': 5}
-        },
-        # ... more variables
-    }
-```
-
-### 3. Run Analysis
-
-```bash
-# Run ML ensemble analysis
-python scenario_ml_framework.py
-
-# Run Monte Carlo simulation
-python monte_carlo_framework.py
-
-# Verify MCDA weight stability and run nested cross-validation
-python methods_verification.py
-
-# Standalone resumable nested cross-validation
-python nested_cv.py
-```
-
-### 4. Paths
-
-Scripts resolve inputs and outputs relative to their own location, so they run
-as-is after a clone. Inputs are read from `data/` and results written to
-`outputs/`, which is created automatically. To point elsewhere, set:
-
-```bash
-export SAF_DATA=/path/to/inputs
-export SAF_OUT=/path/to/results
-```
+The scripts need no input files and can run in any order. Results are written to `outputs/`, which is created on the first run. To use another folder, set the environment variable `SAF_OUT`.
 
 ---
 
-## Customization Guide
+## How to read the results
 
-### Defining Variables
-
-Each variable requires:
-
-| Field | Description | Example |
-|-------|-------------|---------|
-| `baseline` | Current/observed value | `40` |
-| `low` | Conservative projection | `35` |
-| `base` | Central projection | `45` |
-| `high` | Optimistic projection | `55` |
-| `distribution` | Statistical distribution | `'normal'`, `'uniform'`, `'beta'`, `'lognormal'` |
-| `params` | Distribution parameters | `{'mean': 40, 'std': 5}` |
-
-### Creating Engineered Features
-
-Customize `create_engineered_features()` method:
-
-```python
-def create_engineered_features(self, df):
-    df = df.copy()
-    
-    # Your domain-specific feature engineering
-    df['capability_ratio'] = df['actor_a'] / (df['actor_b'] + 1)
-    df['momentum_index'] = 0.4 * df['growth'] + 0.3 * df['investment']
-    # ... more features
-    
-    return df
-```
-
-### Defining Scenario Logic
-
-Customize `generate_scenario_probabilities()` method:
-
-```python
-def generate_scenario_probabilities(self, df):
-    # Your scenario probability calculations
-    scenario_a = (
-        w['capability'] * row['cap_score'] +
-        w['momentum'] * row['momentum_index'] +
-        # ...
-    )
-    # Normalize and return probabilities
-```
+- **Shares are not probabilities.** A share is the score of one scenario divided by the sum of all scores. It describes a relative position within the model. When the score of one scenario rises, the shares of the others fall even if nothing else has changed, so read the scores together with the shares.
+- **The ensemble is a check of the relation.** It is trained on simulated samples. A low held-out error shows that it has learned the scoring relation. It is not evidence of accuracy in the real world.
+- **The decay rates and growth terms are assumptions.** The Monte Carlo simulation therefore runs twice: with uncertain inputs only, and with uncertain rates as well. Compare how often each scenario ranks first in the two runs.
+- **Intervals are percentiles of the simulated draws** (2.5th to 97.5th). They are not confidence intervals of an estimate.
 
 ---
 
-## Methodology
+## Adapting the framework
 
-### MCDA Framework
+### `scenario_ml_framework.py`
 
-The framework uses a four-criterion MCDA model:
+1. **Settings.** Edit `ScenarioConfig`. The lists `COLORS`, `DECAY`, and `GROWTH` hold one value per scenario, in the order of `SCENARIOS`. Use two or more scenarios.
 
-```
-L = α×C + β×M + γ×F + δ×S
-```
+   ```python
+   SCENARIOS = ['Partnership', 'Dominance', 'Competition', 'Coalition']
+   COLORS = ['#FF6B6B', '#4ECDC4', '#45B7D1', '#96CEB4']
+   DECAY = [0.043, 0.043, 0.14, 0.14]
+   GROWTH = [0.20, 0.15, 0.02, 0.10]
+   MCDA_WEIGHTS = {'capability': 0.467, 'momentum': 0.277, 'feasibility': 0.160, 'synergy': 0.096}
+   ```
 
-Where:
-- **C** = Capability criterion (infrastructure, assets)
-- **M** = Momentum criterion (growth, investment)
-- **F** = Feasibility criterion (governance, coordination)
-- **S** = Synergy criterion (partnerships, alignment)
-- **α, β, γ, δ** = AHP-derived weights
+2. **Inputs.** List your variables in `BaselineParameters.VARIABLES`. The limits `min` and `max` are optional.
 
-### ML Ensemble
+   ```python
+   'actor_a_capability': {
+       'baseline': 40, 'distribution': 'normal', 'params': {'mean': 40, 'std': 5}, 'min': 0},
+   ```
 
-Six algorithms with inverse-error weighting:
+   | Distribution | Parameters |
+   |--------------|------------|
+   | `normal`, `lognormal` | `mean`, `std` |
+   | `uniform` | `low`, `high` |
+   | `beta` | `alpha`, `beta` |
+   | `triangular` | `low`, `mode`, `high` |
 
-1. **XGBoost** - Regularized gradient boosting
-2. **LightGBM** - Efficient gradient boosting
-3. **CatBoost** - Categorical feature support
-4. **Random Forest** - Bagged decision trees
-5. **Extra Trees** - Extremely randomized trees
-6. **Neural Network** - Multi-layer perceptron (256-128-64-32)
+3. **Scenario logic.** Edit `create_engineered_features` and `score_scenarios`. The second method must return one column per scenario.
 
-Members 1 to 5 run a fixed 200 boosting rounds or trees. Member 6 is the only
-one that reserves an internal validation fraction (10% of the training
-partition) and stops early.
+### `monte_carlo_framework.py`
 
-### Monte Carlo Simulation
+Edit `MCDAConfig` and `ParameterConfig`. For each scenario, give a criterion directly or list all of its components.
 
-- **Output**: Mean, percentile intervals, convergence diagnostics
+### Weights
 
-**Iteration counts differ by analysis, and the defaults reflect this:**
-
-| Analysis | Iterations | Where set |
-|----------|-----------|-----------|
-| Scenario projection intervals (Table 2, Figure 3) | 1,000 | `ScenarioConfig.MC_ITERATIONS` |
-| Threshold identification (SI Section S5) | 10,000 | `MCDAConfig.N_ITERATIONS` |
-| MCDA weight stability (SI Section S2) | 10,000 | `methods_verification.py` |
-
-Running a script with a different count will not reproduce the published
-intervals.
-
-### Model checking
-
-Reported error statistics are internal diagnostics. Training samples are
-generated by structural causal simulation rather than observed, so a low
-held-out error shows that the ensemble has recovered the specified generating
-relation without overfitting it. It is not evidence of predictive accuracy
-against real-world outcomes, and no such claim is made. Checks provided are:
-
-- Held-out partition and nested cross-validation (`nested_cv.py`,
-  `methods_verification.py`)
-- MCDA weight stability under resampling (`methods_verification.py`)
-- One-at-a-time and two-dimensional parameter sweeps
-- Convergence analysis of the Monte Carlo estimates
+`methods_verification.py` contains `ahp_weights`, which returns the weights and the consistency ratio of your own pairwise comparison matrix, and `order_kept`, which tests how often the ranking survives a change in the weights.
 
 ---
 
-## Output Files
+## Methods
 
-| File | Description |
-|------|-------------|
-| `training_data.csv` | Simulated training samples |
-| `predictions_2035.csv` | Scenario probability predictions |
-| `monte_carlo_results.csv` | Full Monte Carlo simulation output |
-| `parameter_sweep_results.csv` | Two-dimensional investment x fleet sweep |
-| `nested_cv_results.csv` | Per-fold, per-scenario cross-validation metrics |
-| `nested_cv_summary.csv` | Aggregated cross-validation summary |
-| `mcda_stability_results.csv` | Ranking stability under weight perturbation |
-| `config.json` | Analysis configuration |
+### Composite score
 
-`scenario_ml_framework.py` and `monte_carlo_framework.py` also emit diagnostic
-plots at runtime. The scripts that produced the figures in the associated
-article are not included here; this repository covers the model and its
-verification only.
+```
+L = α × C + β × M + γ × F + δ × S
+```
+
+| Criterion | Weight | Components |
+|-----------|--------|------------|
+| Capability (C) | α = 0.467 | infrastructure and assets |
+| Momentum (M) | β = 0.277 | 0.40 × investment + 0.35 × growth + 0.25 × resilience |
+| Feasibility (F) | γ = 0.160 | timeline × governance / (1 + ln(entities) × friction) |
+| Synergy (S) | δ = 0.096 | complementarity × integration / conflict index |
+
+The weights come from an analytic hierarchy process. In the article, the authors entered the pairwise comparisons. `scenario_ml_framework.py` uses simpler versions of the feasibility and synergy terms.
+
+### Temporal factor and shares
+
+The score of each scenario is multiplied by `exp(-decay × t) × (1 + growth × t)`, where `t` is the number of years from the baseline to the target year. The share is the result divided by the sum over all scenarios.
+
+### Ensemble
+
+The algorithms and hyperparameters are those of the article (Supplementary Material S2). They are fixed and not tuned. The members are weighted by the inverse of their held-out error.
+
+| Member | Settings |
+|--------|----------|
+| XGBoost | 500 trees, depth 8, learning rate 0.01 |
+| LightGBM | 500 trees, depth 8, 31 leaves, learning rate 0.01 |
+| CatBoost | 500 iterations, depth 8, learning rate 0.01 |
+| Random forest | 300 trees, depth 12 |
+| Extra trees | 300 trees, depth 12 |
+| Neural network | layers of 256, 128, 64, and 32 units, early stopping on 10% of the training samples |
+
+XGBoost, LightGBM, and CatBoost are optional. A member that is not installed is skipped. This changes only the check with the ensemble, because the shares are computed directly from the scoring relation.
+
+### Number of draws
+
+The examples use 10,000 draws. The article uses these numbers:
+
+| Analysis in the article | Number | Section |
+|-------------------------|--------|---------|
+| Uncertainty layers | 200,000 draws per layer | 2.6.3 |
+| Test of the criterion weights | 10,000 draws per level | 2.3.3 |
+| Threshold identification | 10,000 draws | 3.7 |
+| Training samples of the ensemble | 5,000 samples | 2.4 |
 
 ---
 
-## Requirements
+## Output files
 
-```
-numpy>=1.24.0
-pandas>=2.0.0
-scipy>=1.11.0
-scikit-learn>=1.3.0
-matplotlib>=3.7.0
-seaborn>=0.12.0
-
-# Optional (recommended)
-xgboost>=2.0.0
-lightgbm>=4.0.0
-catboost>=1.2.0
-python-docx>=0.8.11
-```
+| Folder | Files |
+|--------|-------|
+| `outputs/scenario_ml/` | `training_data.csv`, `ensemble_members.csv`, `baseline_shares.csv`, `monte_carlo_summary.csv`, `monte_carlo_inputs.csv`, `monte_carlo_inputs_and_rates.csv`, `feature_importance.csv`, `config.json`, and three figures |
+| `outputs/monte_carlo/` | `shares.csv`, `scores.csv`, `statistics.csv`, `pairwise_comparison.csv`, and two figures |
+| `outputs/verification/` | `weighting_schemes.csv`, `weight_robustness_article.csv`, `weight_robustness_example.csv` |
+| `outputs/nested_cv/` | `folds.csv`, `summary.csv` |
 
 ---
 
 ## Citation
 
-If you use this framework, please cite:
+If you use this framework, please cite the article and the software:
 
 ```bibtex
-@article{AUTHOR2026scenario,
-  title  = {Energy Geopolitics in the Arctic: A Scenario-Based Strategic Analysis},
-  author = {[AUTHOR NAMES WITHHELD DURING ANONYMIZED REVIEW]},
-  journal= {Energy Research & Social Science},
-  year   = {2026},
-  note   = {Under review}
+@article{PappasAshkanani2026,
+  author  = {Pappas, Konstantinos and Ashkanani, Zainab},
+  title   = {The {Northern Sea Route} to 2035: maritime infrastructure, governance, and geopolitical competition in the {Arctic}},
+  journal = {Frontiers in Marine Science},
+  volume  = {13},
+  pages   = {2016860},
+  year    = {2026},
+  doi     = {10.3389/fmars.2026.2016860}
+}
+
+@software{PappasAshkanani2026software,
+  author    = {Pappas, Konstantinos and Ashkanani, Zainab},
+  title     = {Scenario-Based Geopolitical Analysis Framework},
+  version   = {1.1},
+  year      = {2026},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.25557590}
 }
 ```
 
@@ -300,30 +184,10 @@ If you use this framework, please cite:
 
 ## License
 
-MIT License - see [LICENSE](LICENSE) for details.
+MIT License, see [LICENSE](LICENSE).
 
 ---
 
-## Contributing
+## Questions and contributions
 
-Contributions welcome! Please:
-
-1. Fork the repository
-2. Create a feature branch
-3. Submit a pull request
-
----
-
-## Contact
-
-For questions or collaboration: contact details are withheld while the associated manuscript is under double anonymized review, and will be added on acceptance.
-
----
-
-## Acknowledgments
-
-- Analytic Hierarchy Process (Saaty, 1980)
-- Ensemble Methods (Dietterich, 2000)
-- Monte Carlo Methods (Metropolis & Ulam, 1949; Robert & Casella, 1999)
-- Cross-validation (Kohavi, 1995)
-- Permutation feature importance (Fisher, Rudin & Dominici, 2019)
+Open an issue or a pull request in this repository, or write to the corresponding author named in the article.

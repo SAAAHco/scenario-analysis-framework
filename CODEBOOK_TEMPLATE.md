@@ -9,7 +9,7 @@ This template provides a structure for documenting variables in your scenario-ba
 ## How to Use This Template
 
 1. **Define each variable** following the structure below
-2. **Specify distributions** based on your data and expert judgment
+2. **Specify distributions** based on your data and judgment
 3. **Document sources** for transparency and reproducibility
 4. **Note assumptions** that affect projections
 
@@ -27,9 +27,9 @@ For each variable, document:
 | **Unit** | Measurement unit |
 | **Distribution Type** | `normal`, `uniform`, `beta`, `lognormal`, `triangular` |
 | **Distribution Parameters** | mean/std, low/high, alpha/beta, etc. |
-| **Projection (Low)** | Conservative future estimate |
+| **Projection (Low)** | Low future estimate |
 | **Projection (Base)** | Central future estimate |
-| **Projection (High)** | Optimistic future estimate |
+| **Projection (High)** | High future estimate |
 | **Primary Sources** | Data sources with citations |
 | **Confidence Level** | High / Medium / Low / Very Low |
 | **Key Assumptions** | Underlying assumptions |
@@ -155,7 +155,7 @@ L = α×C + β×M + γ×F + δ×S
 
 ### Momentum Sub-Index
 ```
-M = w1×investment + w2×growth + w3×resilience
+M = 0.40×investment + 0.35×growth + 0.25×resilience
 ```
 
 ### Feasibility Sub-Index
@@ -173,6 +173,8 @@ S = complementarity × integration / conflict_index
 ## Temporal Dynamics
 
 ### Decay Rates
+These rates are exploratory. They are informed by the organizational learning literature and are not calibrated on observed data, so test a range of values.
+
 | Type | Rate (λ) | Description |
 |------|----------|-------------|
 | Active | 0.043 | Continuously utilized capabilities |
@@ -188,10 +190,10 @@ V(t) = V₀ × e^(-λt)
 
 ## Data Quality Assessment
 
-### Source Triangulation
-- Each value verified by ≥3 independent sources
-- Discrepancies resolved using median values
-- Uncertainty ranges documented
+### Sources
+- Name the source of each value and the date it refers to
+- Where sources disagree, report the values and how you chose between them
+- Mark values that are your own judgment and give the range you tested
 
 ### Confidence Levels
 | Level | Description | Uncertainty Multiplier |
@@ -199,7 +201,7 @@ V(t) = V₀ × e^(-λt)
 | High | Multiple consistent sources | 0.5× |
 | Medium | Some source variation | 1.0× |
 | Low | Limited/conflicting sources | 1.5× |
-| Very Low | Expert judgment only | 2.0× |
+| Very Low | Judgment only | 2.0× |
 
 ---
 

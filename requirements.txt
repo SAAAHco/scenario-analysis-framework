@@ -1,27 +1,18 @@
-# Requirements for the Scenario-Based Geopolitical Analysis Framework
-# Python 3.11.5 recommended
+# Python packages for the Scenario-Based Geopolitical Analysis Framework
+# Install with: pip install -r requirements.txt
+#
+# Tested with Python 3.12.3, numpy 1.26.4, pandas 2.2.2, scipy 1.13.1,
+# scikit-learn 1.7.1, matplotlib 3.9.2, xgboost 3.0.3, lightgbm 4.6.0,
+# and catboost 1.2.8
 
-# Core scientific computing
 numpy>=1.24.0
 pandas>=2.0.0
 scipy>=1.11.0
-
-# Machine Learning
 scikit-learn>=1.3.0
+matplotlib>=3.7.0
+
+# Optional members of the ensemble. A member that is not installed is skipped,
+# which changes only the check with the ensemble.
 xgboost>=2.0.0
 lightgbm>=4.0.0
 catboost>=1.2.0
-
-# Visualization
-matplotlib>=3.7.0
-seaborn>=0.12.0
-
-# Document generation
-python-docx>=0.8.11
-
-# Note: xgboost, lightgbm and catboost are imported behind try/except in
-# scenario_ml_framework.py. If any is unavailable the ensemble falls back to
-# scikit-learn estimators, so results will differ from those reported.
-
-# Installation:
-# pip install -r requirements.txt
