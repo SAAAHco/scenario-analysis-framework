@@ -188,6 +188,13 @@ MIT License, see [LICENSE](LICENSE).
 
 ---
 
+
+## Contact
+
+Dr. Ashkanani at Ashkanani@saaah.co and Ashkanani@tamu.edu
+
+---
+
 ## Questions and contributions
 
 Open an issue or a pull request in this repository, or write to the corresponding author named in the article.
